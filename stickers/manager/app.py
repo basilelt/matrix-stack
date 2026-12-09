@@ -5,10 +5,11 @@ import re
 import secrets
 import subprocess
 import tempfile
+import time
 import zipfile
 from io import BytesIO
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import httpx
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
@@ -549,6 +550,67 @@ async def delete_sticker(pack_id: str, sid: str):
             pack.pop("avatar_url")
         await save_pack(pack)
         return {"deleted": sid}
+
+
+GIF_HOSTS = {"static.klipy.com"}
+plain = httpx.AsyncClient(timeout=30)
+openid_cache: dict[str, tuple[str, float]] = {}
+gif_cache: dict[str, dict] = {}
+
+
+class GifSend(BaseModel):
+    openid: str
+    url: str
+    mp4: str = ""
+    title: str = ""
+
+
+def klipy_url(url: str, ext: str) -> bool:
+    parts = urlsplit(url)
+    return parts.scheme == "https" and parts.hostname in GIF_HOSTS and parts.path.endswith(ext)
+
+
+async def fetch_capped(url: str, cap: int) -> bytes:
+    async with plain.stream("GET", url, follow_redirects=False) as r:
+        if r.status_code != 200:
+            raise HTTPException(502, f"klipy fetch failed: {r.status_code}")
+        data = b""
+        async for chunk in r.aiter_bytes():
+            data += chunk
+            if len(data) > cap:
+                raise HTTPException(413, "gif too large")
+    return data
+
+
+async def openid_user(token: str) -> str:
+    hit = openid_cache.get(token)
+    if hit and hit[1] > time.time():
+        return hit[0]
+    r = await plain.get(f"{HS}/_matrix/federation/v1/openid/userinfo", params={"access_token": token})
+    sub = r.json().get("sub", "") if r.status_code == 200 else ""
+    if not sub.endswith(f":{cfg['matrix_domain']}"):
+        raise HTTPException(403, "not a local Matrix user")
+    openid_cache[token] = (sub, time.time() + 3000)
+    return sub
+
+
+@app.post("/api/gif")
+async def send_gif(body: GifSend):
+    await openid_user(body.openid)
+    if not klipy_url(body.url, ".webp") or (body.mp4 and not klipy_url(body.mp4, ".mp4")):
+        raise HTTPException(400, "unsupported gif url")
+    if body.url not in gif_cache:
+        data = await fetch_capped(body.url, MAX_BYTES)
+        if not is_animated_image(data) and body.mp4:
+            video = await fetch_capped(body.mp4, 20_000_000)
+            data = await asyncio.to_thread(convert, video, "gif.mp4", 0, MAX_SECONDS)
+        data = clean_webp(data)
+        with Image.open(BytesIO(data)) as im:
+            w, h = im.size
+        url = await upload(data, "gif.webp")
+        gif_cache[body.url] = {"url": url, "info": {"mimetype": "image/webp", "size": len(data), "w": w, "h": h}}
+    title = (body.title or "gif").strip()[:100]
+    return {**gif_cache[body.url], "body": title}
 
 
 @app.get("/healthz")

@@ -154,6 +154,10 @@ content = textwrap.dedent("""\
             header_up X-Forwarded-Proto https
         }}
     }}
+    handle /stickerpicker/api/gif {{
+        rewrite * /api/gif
+        reverse_proxy matrix-sticker-manager:8096
+    }}
     handle_path /stickerpicker/* {{
         @thumbs path /packs/thumbs/*
         @mutable not path /packs/thumbs/*
@@ -534,6 +538,12 @@ fi
 ###############################################################################
 # 9b. Render stickers/config.json from template
 ###############################################################################
+
+KLIPY_OUT="${SCRIPT_DIR}/stickers/web/klipy.json"
+if [[ -n "${KLIPY_APP_KEY:-}" ]]; then
+  KLIPY_APP_KEY="${KLIPY_APP_KEY}" python3 -c 'import json, os; print(json.dumps({"app_key": os.environ["KLIPY_APP_KEY"]}))' > "${KLIPY_OUT}"
+  log "  rendered stickers/web/klipy.json"
+fi
 
 log "Rendering stickers/config.json..."
 STICKERS_TMPL="${SCRIPT_DIR}/stickers/config.json.tmpl"

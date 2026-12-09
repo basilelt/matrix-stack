@@ -233,6 +233,23 @@ systemctl daemon-reload && systemctl restart auto-update.timer
 10. DM `@messengerbot:matrix.example.com` → send `login-cookie` with Facebook session cookies
 11. DM `@instagrambot:matrix.example.com` → send `login-cookie` with Instagram session cookies
 
+## GIFs tab in the sticker picker (Klipy)
+
+The picker has a **Stickers | GIFs** switch. Sticker search stays local and never calls Klipy;
+the GIFs tab has its own query, trending view (cached 30 min in localStorage), debounced search
+and infinite scroll, all requested straight from the browser to `api.klipy.com` with the app key
+from `stickers/web/klipy.json` (rendered by `render-configs.sh` from `KLIPY_APP_KEY`, gitignored;
+the key is public by design). Testing-mode keys allow 100 requests/hour.
+
+Sending a GIF: the widget asks Element for an OpenID token (`get_openid`, Element shows a one-time
+"verify your identity" prompt) and POSTs it with the chosen Klipy WebP URL to
+`/stickerpicker/api/gif`, the only manager path Caddy exposes publicly. The manager checks the
+token via `/_matrix/federation/v1/openid/userinfo` (must be a local user), fetches only
+`https://static.klipy.com/*.webp|.mp4` without redirects (2MB cap), uses the WebP when animated or
+converts the MP4 with the sticker pipeline otherwise, strips EXIF, uploads it as the sticker bot and
+returns the mxc; the widget sends it as `m.sticker`. Note: uploading Klipy media to the homeserver
+goes against Klipy's integration terms (no re-hosting without written approval), accepted knowingly.
+
 ## Discord bridge: locally patched build
 
 `mautrix-discord` runs as `mautrix-discord-patched:<tag>`, built on LXC 114 from the upstream release

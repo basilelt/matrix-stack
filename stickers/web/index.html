@@ -41,6 +41,9 @@
   html.dark #tabs, html.dark #searchbar { background: #252525; border-color: #3a3a3a; }
   html.dark #refresh { border-color: #3a3a3a; }
   html.dark #refresh:hover { background: #2e2e2e; }
+  html.dark #modes { border-color: #3a3a3a; }
+  html.dark #modes button.active { background: #333; color: #fff; }
+  html.dark #toast { background: #333; color: #eee; }
   html.dark #search { background: #1a1a1a; border-color: #3a3a3a; color: #ddd; }
   html.dark .tab { color: #aaa; }
   html.dark .tab.active { background: #333; color: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.4); }
@@ -61,6 +64,35 @@
     line-height: 1;
   }
   #refresh:hover { background: #e2e2e2; }
+  #modes { display: flex; flex-shrink: 0; border: 1px solid #ddd; border-radius: 12px; overflow: hidden; }
+  #modes button {
+    border: none;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    font-size: 12px;
+    padding: 0 9px;
+    cursor: pointer;
+    opacity: .7;
+  }
+  #modes button.active { background: #fff; opacity: 1; font-weight: 600; }
+  body.gifs #tabs { display: none; }
+  body.gifs #searchbar { padding-bottom: 6px; border-bottom: 1px solid #ddd; }
+  html.dark body.gifs #searchbar { border-color: #3a3a3a; }
+  .sticker.busy { opacity: .4; pointer-events: none; }
+  #toast {
+    position: fixed;
+    left: 8px;
+    right: 8px;
+    bottom: 8px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: #222;
+    color: #fff;
+    font-size: 12px;
+    display: none;
+  }
+  #toast.show { display: block; }
   #refresh.spin { animation: spin .6s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
   #search {
@@ -142,9 +174,10 @@
 </style>
 </head>
 <body>
-<div id="searchbar"><input id="search" type="search" placeholder="Search stickers…" autocomplete="off"><button id="refresh" title="Refresh packs">⟳</button></div>
+<div id="searchbar"><div id="modes"><button data-mode="stickers">Stickers</button><button data-mode="gifs">GIFs</button></div><input id="search" type="search" placeholder="Search stickers…" autocomplete="off"><button id="refresh" title="Refresh">⟳</button></div>
 <div id="tabs"></div>
 <div id="grid"><div id="message">Loading…</div></div>
+<div id="toast"></div>
 <script>
 const tabsEl = document.getElementById("tabs");
 const gridEl = document.getElementById("grid");
@@ -161,11 +194,48 @@ widgetId = new URLSearchParams(location.search).get("widgetId") || null;
 
 // Widget API v2 — respond to toWidget messages from Element
 // Keep original request fields (including api) and add response — this is what Element expects
+const pending = new Map();
+let openidWaiter = null;
+let openid = null;
+
+function widgetRequest(action, data) {
+  return new Promise((resolve, reject) => {
+    const requestId = `${action}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    pending.set(requestId, resolve);
+    window.parent.postMessage({ api: "fromWidget", action, requestId, widgetId: widgetId || "stickerpicker", data }, "*");
+    setTimeout(() => { if (pending.delete(requestId)) reject(new Error("Element did not answer")); }, 120000);
+  });
+}
+
+async function getOpenId() {
+  if (openid && openid.exp > Date.now()) return openid.token;
+  let creds = await widgetRequest("get_openid", {});
+  if (creds.state === "request") {
+    creds = await new Promise((resolve, reject) => {
+      openidWaiter = resolve;
+      setTimeout(() => reject(new Error("No answer to the identity request")), 120000);
+    });
+  }
+  if (creds.state !== "allowed" || !creds.access_token) throw new Error("Element refused the identity request");
+  openid = { token: creds.access_token, exp: Date.now() + ((creds.expires_in || 3600) - 60) * 1000 };
+  return openid.token;
+}
+
 window.onmessage = (ev) => {
   if (!window.parent || !ev.data) return;
   const req = ev.data;
   if (!req.action) return;
   if (!widgetId && req.widgetId) widgetId = req.widgetId;
+  if (req.api === "fromWidget") {
+    const p = pending.get(req.requestId);
+    if (p && req.response) { pending.delete(req.requestId); p(req.response); }
+    return;
+  }
+  if (req.action === "openid_credentials") {
+    window.parent.postMessage({ ...req, response: {} }, "*");
+    if (openidWaiter) { openidWaiter(req.data || {}); openidWaiter = null; }
+    return;
+  }
 
   if (req.action === "capabilities") {
     window.parent.postMessage({ ...req, response: { capabilities: ["m.sticker"] } }, "*");
@@ -205,6 +275,10 @@ function updateRecentTab() {
 
 function sendSticker(s) {
   pushRecent(s);
+  postSticker(s);
+}
+
+function postSticker(s) {
   const name = s.body || s.id || "sticker";
   window.parent.postMessage({
     api: "fromWidget",
@@ -250,11 +324,197 @@ function renderSearch() {
   renderStickers(hits, "No sticker matches.");
 }
 
-searchEl.addEventListener("input", renderSearch);
+searchEl.addEventListener("input", () => mode === "gifs" ? gifInput() : renderSearch());
 searchEl.addEventListener("keydown", (e) => {
+  if (mode === "gifs") {
+    if (e.key === "Escape") { searchEl.value = ""; gifInput(true); }
+    if (e.key === "Enter") gifInput(true);
+    return;
+  }
   if (e.key === "Escape") { searchEl.value = ""; renderPack(currentPack); }
   if (e.key === "Enter") { const first = gridEl.querySelector(".sticker"); if (first) first.click(); }
 });
+
+const toastEl = document.getElementById("toast");
+let toastTimer = null;
+function toast(text) {
+  toastEl.textContent = text;
+  toastEl.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toastEl.classList.remove("show"), 5000);
+}
+
+const MODE_KEY = "stickerpicker.mode";
+const TRENDING_KEY = "stickerpicker.klipy.trending";
+const TRENDING_TTL = 30 * 60 * 1000;
+const GIF_MAX_BYTES = 2000000;
+let mode = "stickers";
+let stickerQuery = "";
+let gifQuery = "";
+let klipyBase = null;
+let gifState = null;
+let gifTimer = null;
+const gifCache = new Map();
+
+function customerId() {
+  let id = localStorage.getItem("stickerpicker.klipy.customer");
+  if (!id) { id = crypto.randomUUID(); try { localStorage.setItem("stickerpicker.klipy.customer", id); } catch {} }
+  return id;
+}
+
+async function klipy() {
+  if (klipyBase) return klipyBase;
+  const r = await fetch("klipy.json", { cache: "no-store" });
+  if (!r.ok) throw new Error("No Klipy API key configured yet.");
+  const { app_key } = await r.json();
+  klipyBase = `https://api.klipy.com/api/v1/${encodeURIComponent(app_key)}/gifs/`;
+  return klipyBase;
+}
+
+async function klipyPage(query, page) {
+  const base = await klipy();
+  const params = new URLSearchParams({ page, per_page: 24, customer_id: customerId() });
+  if (query) params.set("q", query);
+  const r = await fetch(`${base}${query ? "search" : "trending"}?${params}`);
+  if (!r.ok) throw new Error(r.status === 429 ? "Klipy rate limit reached, try again later." : `Klipy error ${r.status}`);
+  const body = await r.json();
+  const data = body.data || {};
+  return { items: data.data || [], hasNext: !!data.has_next };
+}
+
+function readTrending() {
+  try {
+    const t = JSON.parse(localStorage.getItem(TRENDING_KEY));
+    if (t && Date.now() - t.at < TRENDING_TTL) return t.state;
+  } catch {}
+  return null;
+}
+
+function gifInput(now) {
+  clearTimeout(gifTimer);
+  gifTimer = setTimeout(() => loadGifs(searchEl.value.trim()), now ? 0 : 500);
+}
+
+async function loadGifs(query) {
+  gifQuery = query;
+  if (query.length === 1) return;
+  const cached = query ? gifCache.get(query) : readTrending();
+  if (cached) { gifState = cached; return renderGifs(); }
+  gridEl.innerHTML = '<div id="message">Loading…</div>';
+  try {
+    const first = await klipyPage(query, 1);
+    if (gifQuery !== query || mode !== "gifs") return;
+    gifState = { query, page: 1, items: first.items, hasNext: first.hasNext };
+    saveGifState();
+    renderGifs();
+  } catch (e) {
+    gridEl.innerHTML = `<div id="message">${e.message}</div>`;
+  }
+}
+
+function saveGifState() {
+  if (gifState.query) gifCache.set(gifState.query, gifState);
+  else try { localStorage.setItem(TRENDING_KEY, JSON.stringify({ at: Date.now(), state: gifState })); } catch {}
+}
+
+let gifLoadingMore = false;
+async function moreGifs() {
+  if (mode !== "gifs" || !gifState || !gifState.hasNext || gifLoadingMore) return;
+  gifLoadingMore = true;
+  const state = gifState;
+  try {
+    const next = await klipyPage(state.query, state.page + 1);
+    state.page += 1;
+    state.items = state.items.concat(next.items);
+    state.hasNext = next.hasNext;
+    saveGifState();
+    if (gifState === state && mode === "gifs") renderGifs(true);
+  } catch (e) {
+    toast(e.message);
+  } finally {
+    gifLoadingMore = false;
+  }
+}
+
+gridEl.addEventListener("scroll", () => {
+  if (gridEl.scrollTop + gridEl.clientHeight > gridEl.scrollHeight - 200) moreGifs();
+});
+
+function pickFile(item, sizes) {
+  for (const size of sizes) {
+    const f = item.file && item.file[size] && item.file[size].webp;
+    if (f && f.url && (!f.size || f.size <= GIF_MAX_BYTES)) return { ...f, mp4: item.file[size].mp4 && item.file[size].mp4.url };
+  }
+  return null;
+}
+
+function renderGifs(append) {
+  const items = gifState.items;
+  if (!append) gridEl.innerHTML = "";
+  if (!items.length) { gridEl.innerHTML = '<div id="message">No GIF matches.</div>'; return; }
+  const start = append ? gridEl.querySelectorAll(".sticker").length : 0;
+  items.slice(start).forEach(item => {
+    const preview = pickFile(item, ["sm", "xs", "md"]);
+    const full = pickFile(item, ["hd", "md", "sm"]);
+    if (!preview || !full) return;
+    const div = document.createElement("div");
+    div.className = "sticker";
+    div.title = item.title || "";
+    const img = document.createElement("img");
+    img.src = preview.url;
+    img.alt = item.title || "gif";
+    img.loading = "lazy";
+    div.appendChild(img);
+    div.addEventListener("click", () => sendGif(item, full, div));
+    gridEl.appendChild(div);
+  });
+}
+
+async function sendGif(item, file, tile) {
+  tile.classList.add("busy");
+  try {
+    const token = await getOpenId();
+    const r = await fetch("api/gif", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ openid: token, url: file.url, mp4: file.mp4 || "", title: item.title || "" }),
+    });
+    if (r.status === 403) openid = null;
+    if (!r.ok) throw new Error(`Could not send the GIF (${r.status})`);
+    const media = await r.json();
+    postSticker({ id: item.slug || "gif", body: media.body, url: media.url, info: media.info });
+    klipy().then(base => fetch(`${base}share/${encodeURIComponent(item.slug)}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ customer_id: customerId(), q: gifState && gifState.query || "" }),
+    })).catch(() => {});
+  } catch (e) {
+    toast(e.message);
+  } finally {
+    tile.classList.remove("busy");
+  }
+}
+
+function setMode(next) {
+  if (mode === next) return;
+  if (mode === "stickers") stickerQuery = searchEl.value; else gifQuery = searchEl.value;
+  mode = next;
+  try { localStorage.setItem(MODE_KEY, mode); } catch {}
+  document.body.classList.toggle("gifs", mode === "gifs");
+  document.querySelectorAll("#modes button").forEach(b => b.classList.toggle("active", b.dataset.mode === mode));
+  searchEl.placeholder = mode === "gifs" ? "Search KLIPY" : "Search stickers…";
+  gridEl.scrollTop = 0;
+  if (mode === "gifs") {
+    searchEl.value = gifQuery;
+    loadGifs(gifQuery.trim());
+  } else {
+    searchEl.value = stickerQuery;
+    if (stickerQuery) renderSearch(); else renderPack(currentPack);
+  }
+  searchEl.focus();
+}
+
+document.querySelectorAll("#modes button").forEach(b => b.addEventListener("click", () => setMode(b.dataset.mode)));
 
 function renderStickers(list, empty) {
   gridEl.innerHTML = "";
@@ -311,7 +571,8 @@ async function load() {
     addTab({ id: RECENT_ID, title: "🕘 Recent" }, true);
     updateRecentTab();
     const first = recentStickers().length ? RECENT_ID : Object.keys(packs)[0];
-    if (first) renderPack(first);
+    if (first) currentPack = first;
+    if (mode === "stickers" && first) renderPack(first);
     else gridEl.innerHTML = '<div id="message">No sticker packs could be loaded.</div>';
     searchEl.focus();
 
@@ -322,15 +583,23 @@ async function load() {
 
 const refreshEl = document.getElementById("refresh");
 refreshEl.addEventListener("click", async () => {
-  const keep = currentPack, query = searchEl.value;
   refreshEl.classList.add("spin");
+  if (mode === "gifs") {
+    if (gifState && !gifState.query) localStorage.removeItem(TRENDING_KEY);
+    gifCache.delete(searchEl.value.trim());
+    await loadGifs(searchEl.value.trim());
+    refreshEl.classList.remove("spin");
+    return;
+  }
+  const keep = currentPack, query = searchEl.value;
   await load();
   refreshEl.classList.remove("spin");
   if (keep && (keep === RECENT_ID || packs[keep])) renderPack(keep);
   if (query) { searchEl.value = query; renderSearch(); }
 });
 
-load();
+document.querySelector('#modes button[data-mode="stickers"]').classList.add("active");
+load().then(() => { if (localStorage.getItem(MODE_KEY) === "gifs") setMode("gifs"); });
 </script>
 </body>
 </html>
