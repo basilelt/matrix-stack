@@ -4,6 +4,26 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Stickers</title>
+<script>
+  (function () {
+    const root = document.documentElement;
+    const system = window.matchMedia("(prefers-color-scheme: dark)");
+    let explicit = null;
+    function fromName(name) {
+      name = (name || "").toLowerCase();
+      if (name.includes("dark") || name.includes("black")) return "dark";
+      if (name.includes("light")) return "light";
+      return null;
+    }
+    function apply() {
+      root.classList.toggle("dark", (explicit || (system.matches ? "dark" : "light")) === "dark");
+    }
+    explicit = fromName(new URLSearchParams(location.search).get("theme"));
+    system.addEventListener("change", apply);
+    window.setWidgetTheme = function (name) { explicit = fromName(name); apply(); };
+    apply();
+  })();
+</script>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
 
@@ -17,16 +37,14 @@
     overflow: hidden;
   }
 
-  @media (prefers-color-scheme: dark) {
-    body { background: #1a1a1a; color: #ddd; }
-    #tabs, #searchbar { background: #252525; border-color: #3a3a3a; }
-    #search { background: #1a1a1a; border-color: #3a3a3a; color: #ddd; }
-    .tab { color: #aaa; }
-    .tab.active { background: #333; color: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.4); }
-    .tab:hover:not(.active) { background: #2e2e2e; }
-    .sticker:hover { background: #2e2e2e; }
-    #message { color: #888; }
-  }
+  html.dark body { background: #1a1a1a; color: #ddd; }
+  html.dark #tabs, html.dark #searchbar { background: #252525; border-color: #3a3a3a; }
+  html.dark #search { background: #1a1a1a; border-color: #3a3a3a; color: #ddd; }
+  html.dark .tab { color: #aaa; }
+  html.dark .tab.active { background: #333; color: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.4); }
+  html.dark .tab:hover:not(.active) { background: #2e2e2e; }
+  html.dark .sticker:hover { background: #2e2e2e; }
+  html.dark #message { color: #888; }
 
   #searchbar { padding: 6px 8px 0; background: #efefef; flex-shrink: 0; }
   #search {
@@ -135,7 +153,10 @@ window.onmessage = (ev) => {
 
   if (req.action === "capabilities") {
     window.parent.postMessage({ ...req, response: { capabilities: ["m.sticker"] } }, "*");
-  } else if (req.action === "visibility" || req.action === "notify_capabilities" || req.action === "theme_change") {
+  } else if (req.action === "theme_change") {
+    window.setWidgetTheme(req.data && req.data.name);
+    window.parent.postMessage({ ...req, response: {} }, "*");
+  } else if (req.action === "visibility" || req.action === "notify_capabilities") {
     window.parent.postMessage({ ...req, response: {} }, "*");
   }
 };
