@@ -1,0 +1,62 @@
+--- a/portal.go
++++ b/portal.go
+@@ -913,6 +913,10 @@
+ 	// The link isn't rendered on Discord, so just edit the link message into a gif message on Matrix too.
+ 	if isPlainGifMessage(msg) {
+ 		converted = portal.convertDiscordVideoEmbed(ctx, intent, msg.Embeds[0])
++		if converted != nil && existing[0].AttachmentID == "" && existing[0].ThreadID == "" {
++			portal.replaceTextWithGif(ctx, user, puppet, intent, msg, existing[0], converted)
++			return
++		}
+ 	} else {
+ 		converted = portal.convertDiscordTextMessage(ctx, intent, msg)
+ 	}
+@@ -957,6 +961,48 @@
+ 		Msg("Finished handling Discord edit")
+ }
+ 
++// replaceTextWithGif sends the gif as a new event and redacts the link-only text event instead of
++// editing it, because Element can't render an m.text event edited into m.image/m.video.
++func (portal *Portal) replaceTextWithGif(ctx context.Context, user *User, puppet *Puppet, intent *appservice.IntentAPI, msg *discordgo.Message, original *database.Message, converted *ConvertedMessage) {
++	log := zerolog.Ctx(ctx)
++	puppet.addWebhookMeta(converted, msg)
++	puppet.addMemberMeta(converted, msg)
++	converted.Content.Mentions = &event.Mentions{}
++	if replyTo := portal.getReplyTarget(user, "", msg.MessageReference, msg.Embeds, false); replyTo != nil {
++		converted.Content.RelatesTo = &event.RelatesTo{}
++		converted.Content.RelatesTo.SetReplyTo(replyTo.EventID)
++		if replyTo.UnstableRoomID != "" {
++			converted.Content.RelatesTo.InReplyTo.UnstableRoomID = replyTo.UnstableRoomID
++		}
++	}
++	resp, err := portal.sendMatrixMessage(intent, converted.Type, converted.Content, converted.Extra, original.Timestamp.UnixMilli())
++	if err != nil {
++		log.Err(err).Msg("Failed to send gif replacement to Matrix")
++		return
++	}
++	portal.sendDeliveryReceipt(resp.EventID)
++	if _, err = intent.RedactEvent(portal.MXID, original.MXID); err != nil {
++		log.Err(err).Str("event_id", original.MXID.String()).Msg("Failed to redact link message replaced by gif")
++	}
++	replacement := portal.bridge.DB.Message.New()
++	replacement.Channel = original.Channel
++	replacement.DiscordID = original.DiscordID
++	replacement.SenderID = original.SenderID
++	replacement.Timestamp = original.Timestamp
++	replacement.ThreadID = original.ThreadID
++	replacement.SenderMXID = original.SenderMXID
++	replacement.MXID = resp.EventID
++	if msg.EditedTimestamp != nil {
++		replacement.EditTimestamp = *msg.EditedTimestamp
++	}
++	original.Delete()
++	replacement.Insert()
++	log.Debug().
++		Str("old_event_id", original.MXID.String()).
++		Str("new_event_id", resp.EventID.String()).
++		Msg("Replaced gif link message with gif event")
++}
++
+ func (portal *Portal) handleDiscordMessageDelete(user *User, msg *discordgo.Message) {
+ 	lastResp := portal.redactAllParts(portal.MainIntent(), msg.ID)
+ 	if lastResp != "" {

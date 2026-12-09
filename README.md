@@ -233,6 +233,25 @@ systemctl daemon-reload && systemctl restart auto-update.timer
 10. DM `@messengerbot:matrix.example.com` → send `login-cookie` with Facebook session cookies
 11. DM `@instagrambot:matrix.example.com` → send `login-cookie` with Instagram session cookies
 
+## Discord bridge: locally patched build
+
+`mautrix-discord` runs as `mautrix-discord-patched:<tag>`, built on LXC 114 from the upstream release
+plus `bridges/discord/patches/*.patch` (WUD off for it):
+
+- `0001-gif-as-new-message.patch`: when Discord resolves a link-only GIF message into an embed,
+  upstream edits the Matrix text event into an `m.image`/`m.video`. Element can't render that edit
+  ("Unable to show image due to error"). The patch sends the GIF as a new event (keeping the reply
+  and the original timestamp), redacts the link event and repoints the bridge DB row at the new event.
+  The bridge ignores its own ghosts' redactions, so nothing is deleted on Discord. Thread messages keep
+  the upstream edit behaviour.
+- `scripts/discord-patched-update.sh` (timer `discord-patched-update.timer`, daily ~06:40 UTC,
+  installed by `install-discord-patched-update.sh`) checks GitHub for the latest release. On a new tag it
+  downloads it, applies every patch, builds, `pg_dump`s `synapse_discord` to `/root/backups/`,
+  switches the compose tag, waits for healthy (rolls back otherwise), and posts the result on
+  infra-notify. If a patch no longer applies or the build fails, it stays on the current version,
+  notifies once and retries only on a newer tag (`--force` to retry now). After a successful update,
+  reconcile the new compose tag into this repo.
+
 ## Telegram bridge note
 
 `TELEGRAM_API_ID` and `TELEGRAM_API_HASH` in `.env` must be set before enabling the Telegram bridge. Get them from [my.telegram.org/apps](https://my.telegram.org/apps) — register a "personal use" app.

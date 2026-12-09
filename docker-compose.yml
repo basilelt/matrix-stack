@@ -189,8 +189,8 @@ services:
     restart: unless-stopped
 
   mautrix-discord:
-    image: dock.mau.dev/mautrix/discord:v0.7.7
-    <<: *wud-semver
+    image: mautrix-discord-patched:v0.7.7
+    <<: *wud-off
     profiles:
       - discord
     depends_on:
