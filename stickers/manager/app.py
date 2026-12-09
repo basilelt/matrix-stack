@@ -145,6 +145,42 @@ def fit_static(data: bytes) -> bytes:
     return out.getvalue()
 
 
+def _chunks(data: bytes, start: int = 12):
+    i = start
+    while i + 8 <= len(data):
+        tag, size = data[i:i + 4], int.from_bytes(data[i + 4:i + 8], "little")
+        yield tag, data[i + 8:i + 8 + size]
+        i += 8 + size + (size & 1)
+
+
+def _chunk(tag: bytes, payload: bytes) -> bytes:
+    return tag + len(payload).to_bytes(4, "little") + payload + (b"\0" if len(payload) & 1 else b"")
+
+
+def clean_webp(data: bytes) -> bytes:
+    if data[:4] != b"RIFF" or data[8:12] != b"WEBP":
+        return data
+    chunks = list(_chunks(data))
+    vp8x = next((p for t, p in chunks if t == b"VP8X"), None)
+    if vp8x is None:
+        return data
+    frames = [p for t, p in chunks if t == b"ANMF"]
+    if len(frames) == 1:
+        inner = list(_chunks(frames[0], 16))
+        has_alpha = any(t == b"ALPH" for t, _ in inner) or any(
+            t == b"VP8L" and len(p) > 4 and (p[4] >> 4) & 1 for t, p in inner)
+        flags = (vp8x[0] & 0x20) | (0x10 if has_alpha else 0)
+        body = [_chunk(b"VP8X", bytes([flags]) + vp8x[1:4] + frames[0][6:12])]
+        body += [_chunk(t, p) for t, p in chunks if t == b"ICCP"]
+        body += [_chunk(t, p) for t, p in inner]
+    else:
+        flags = vp8x[0] & ~0x0C
+        body = [_chunk(b"VP8X", bytes([flags]) + vp8x[1:])]
+        body += [_chunk(t, p) for t, p in chunks if t not in (b"VP8X", b"EXIF", b"XMP ")]
+    payload = b"WEBP" + b"".join(body)
+    return b"RIFF" + len(payload).to_bytes(4, "little") + payload
+
+
 def ffmpeg_anim(src: Path, start: float, duration: float) -> bytes:
     duration = min(max(duration, 0.5), MAX_SECONDS)
     attempts = [(20, 512, 80), (15, 512, 70), (15, 512, 55), (12, 512, 45), (10, 384, 45), (8, 320, 35)]
@@ -374,6 +410,7 @@ async def add_stickers(pack_id: str, files: list[UploadFile] = File(...),
             data = await asyncio.to_thread(convert, raw, f.filename or "upload", start, duration)
         except subprocess.TimeoutExpired:
             raise HTTPException(422, f"{f.filename}: conversion timed out")
+        data = clean_webp(data)
         mxc = await upload(data, f"{slugify(Path(f.filename or 'sticker').stem)}.webp")
         img = Image.open(BytesIO(data))
         converted.append((Path(f.filename or "sticker").stem, mxc, data,
