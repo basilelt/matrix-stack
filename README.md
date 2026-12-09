@@ -329,7 +329,9 @@ Get your access token from Element → Settings → Help & About → Access Toke
 ### Bots space
 
 The space in `FAVORITES_SPACE_ID` (variable name kept for compatibility) is shown as **Bots** and holds
-the stickers room plus the bot DMs. To pin the stickers room (or any other room) inside it:
+the stickers room plus the bot DMs.
+TODO: live space is still named Favorites; rename/avatar/bot-DM children pending (needs an `@admin` token).
+To pin the stickers room (or any other room) inside it:
 
 1. Create a private space in FluffyChat (+ → New Space, invite-only, encryption off).
 2. Copy the space's room ID (FluffyChat: room info → Internal room ID).

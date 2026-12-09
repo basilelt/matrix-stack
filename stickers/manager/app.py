@@ -170,10 +170,42 @@ def is_animated_image(data: bytes) -> bool | None:
     return getattr(img, "n_frames", 1) > 1
 
 
+def pillow_anim(data: bytes, start: float, duration: float) -> bytes:
+    img = Image.open(BytesIO(data))
+    start_ms, end_ms = start * 1000, (start + min(max(duration, 0.5), MAX_SECONDS)) * 1000
+    frames, durations, t = [], [], 0
+    for f in ImageSequence.Iterator(img):
+        d = f.info.get("duration") or 100
+        if t + d > start_ms and t < end_ms:
+            frames.append(f.convert("RGBA").copy())
+            durations.append(d)
+        t += d
+    if not frames:
+        raise HTTPException(422, "start offset is past the end of the animation")
+    out = b""
+    for step, side, q in [(1, 512, 75), (1, 512, 55), (2, 512, 50), (2, 384, 45), (3, 320, 40), (4, 256, 30)]:
+        sel = frames[::step]
+        durs = [sum(durations[i:i + step]) for i in range(0, len(durations), step)]
+        resized = []
+        for f in sel:
+            f = f.copy()
+            f.thumbnail((side, side), Image.LANCZOS)
+            resized.append(f)
+        buf = BytesIO()
+        resized[0].save(buf, "WEBP", save_all=True, append_images=resized[1:], duration=durs, loop=0,
+                        quality=q, method=4)
+        out = buf.getvalue()
+        if len(out) <= MAX_BYTES:
+            break
+    return out
+
+
 def convert(data: bytes, filename: str, start: float, duration: float) -> bytes:
     animated = is_animated_image(data)
     if animated is False:
         return fit_static(data)
+    if animated:
+        return pillow_anim(data, start, duration)
     with tempfile.TemporaryDirectory() as tmp:
         src = Path(tmp) / f"src{Path(filename).suffix.lower() or '.bin'}"
         src.write_bytes(data)
@@ -221,13 +253,19 @@ async def adopt_orphans() -> None:
             write_json(PACKS_DIR / f"{pack_id}.json", pack)
             index.append(pack_id)
         write_json(PACKS_DIR / "index.json", index)
-    asyncio.create_task(backfill_thumbs())
+    app.state.backfill = asyncio.create_task(backfill_thumbs())
 
 
 async def backfill_thumbs() -> None:
-    for pack_id in read_index():
-        for s in read_pack(pack_id)["stickers"]:
-            await ensure_thumb(s)
+    while True:
+        for pack_id in read_index():
+            if (PACKS_DIR / f"{pack_id}.json").exists():
+                for s in read_pack(pack_id)["stickers"]:
+                    try:
+                        await ensure_thumb(s)
+                    except Exception as exc:
+                        print(f"thumb {s['url']}: {exc}", flush=True)
+        await asyncio.sleep(300)
 
 
 @app.get("/")
