@@ -39,6 +39,8 @@
 
   html.dark body { background: #1a1a1a; color: #ddd; }
   html.dark #tabs, html.dark #searchbar { background: #252525; border-color: #3a3a3a; }
+  html.dark #refresh { border-color: #3a3a3a; }
+  html.dark #refresh:hover { background: #2e2e2e; }
   html.dark #search { background: #1a1a1a; border-color: #3a3a3a; color: #ddd; }
   html.dark .tab { color: #aaa; }
   html.dark .tab.active { background: #333; color: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.4); }
@@ -46,7 +48,21 @@
   html.dark .sticker:hover { background: #2e2e2e; }
   html.dark #message { color: #888; }
 
-  #searchbar { padding: 6px 8px 0; background: #efefef; flex-shrink: 0; }
+  #searchbar { padding: 6px 8px 0; background: #efefef; flex-shrink: 0; display: flex; gap: 6px; }
+  #refresh {
+    flex-shrink: 0;
+    width: 30px;
+    border: 1px solid #ddd;
+    border-radius: 12px;
+    background: transparent;
+    color: inherit;
+    cursor: pointer;
+    font-size: 15px;
+    line-height: 1;
+  }
+  #refresh:hover { background: #e2e2e2; }
+  #refresh.spin { animation: spin .6s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
   #search {
     width: 100%;
     padding: 5px 10px;
@@ -126,7 +142,7 @@
 </style>
 </head>
 <body>
-<div id="searchbar"><input id="search" type="search" placeholder="Search stickers…" autocomplete="off"></div>
+<div id="searchbar"><input id="search" type="search" placeholder="Search stickers…" autocomplete="off"><button id="refresh" title="Refresh packs">⟳</button></div>
 <div id="tabs"></div>
 <div id="grid"><div id="message">Loading…</div></div>
 <script>
@@ -270,6 +286,8 @@ function addTab(pack, prepend) {
 }
 
 async function load() {
+  packs = {};
+  tabsEl.innerHTML = "";
   try {
     const indexRes = await fetch("packs/index.json", { cache: "no-store" });
     if (!indexRes.ok) throw new Error(`HTTP ${indexRes.status} on packs/index.json`);
@@ -301,6 +319,16 @@ async function load() {
     gridEl.innerHTML = `<div id="message">Failed to load packs:<br><code>${e.message}</code></div>`;
   }
 }
+
+const refreshEl = document.getElementById("refresh");
+refreshEl.addEventListener("click", async () => {
+  const keep = currentPack, query = searchEl.value;
+  refreshEl.classList.add("spin");
+  await load();
+  refreshEl.classList.remove("spin");
+  if (keep && (keep === RECENT_ID || packs[keep])) renderPack(keep);
+  if (query) { searchEl.value = query; renderSearch(); }
+});
 
 load();
 </script>
