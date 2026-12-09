@@ -254,14 +254,18 @@ Hybrid setup: **MSC2545 native packs** (FluffyChat picker) + **maunium-style wid
 
 `matrix-sticker-manager` (profile `stickers`, port 8096, `stickers/manager/`, uv-managed deps) is the
 main way to manage packs: create/rename/reorder/delete packs, set a pack icon, rename/reorder/move/delete
-stickers, and drop any png/jpg/webp/gif/mp4/webm/mov to turn it into a sticker (fit to 512px WebP,
-animated for gif/video, ≤10 s with a start offset, re-encoded down to ≤500 KB). Homelab: served at
+stickers, and drop any png/jpg/webp/heic/gif/mp4/webm/mov to turn it into a sticker (fit to 512px WebP,
+animated for gif/video, ≤10 s with a start offset, re-encoded down to ≤2 MB). The 2 MB cap is our own
+choice: Matrix only limits upload size; WhatsApp's sticker limits (500 KB animated, 100 KB static) are
+not enforced here. Animated images go through Pillow (ffmpeg cannot decode animated WebP), video
+through ffmpeg. New sticker ids/bodies = the filename stem in snake_case. Homelab: served at
 `https://stickers.lan.bb-bbb.com` behind an Authentik proxy provider (`homelab-admins` only); the CT
 firewall only lets Authentik (.28) reach 8096. Do not route it through Caddy, which is public.
 
-- Every change writes both stores: the `im.ponies.room_emotes/<pack_id>` state event in the stickers
-  room (FluffyChat) and `web/packs/<id>.json` + `index.json` (Element widget). Pack id = state key and
-  never changes; rename only changes the title. Deleting a pack blanks its state event (`{}`); media
+- Every change writes both stores: the pack state event in the stickers room, as both the stable
+  MSC2545 type `m.room.image_pack` (accepted May 2026) and the legacy `im.ponies.room_emotes` that
+  FluffyChat still reads; the same `<pack_id>` state key, so clients that read both dedupe them and `web/packs/<id>.json` + `index.json` (Element widget). Pack id = state key and
+  never changes; rename only changes the title. Deleting a pack blanks both state events (`{}`); media
   is never deleted, so already-sent stickers keep rendering.
 - On startup it adopts state-only packs (no manifest) so they can be managed, and backfills
   `web/packs/thumbs/<media_id>.webp`. The widget loads those local thumbnails because Synapse's

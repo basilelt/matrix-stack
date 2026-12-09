@@ -13,15 +13,18 @@ import httpx
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, Response
 from PIL import Image, ImageSequence
+from pillow_heif import register_heif_opener
 from pydantic import BaseModel
+
+register_heif_opener()
 
 CONFIG_PATH = Path("/app/config.json")
 PACKS_DIR = Path("/app/packs")
 THUMBS_DIR = PACKS_DIR / "thumbs"
 STATIC_DIR = Path(__file__).parent / "static"
-EVENT_TYPE = "im.ponies.room_emotes"
+EVENT_TYPES = ("m.room.image_pack", "im.ponies.room_emotes")
 MAX_SIDE = 512
-MAX_BYTES = 500_000
+MAX_BYTES = 2_000_000
 MAX_SECONDS = 10
 STATE_LIMIT = 60_000
 
@@ -79,10 +82,11 @@ def state_content(pack: dict) -> dict:
 async def put_state(pack_id: str, content: dict) -> None:
     if len(json.dumps(content)) > STATE_LIMIT:
         raise HTTPException(413, "pack too large for one state event, split it into another pack")
-    r = await http.put(f"{HS}/_matrix/client/v3/rooms/{quote(ROOM)}/state/{EVENT_TYPE}/{quote(pack_id)}",
-                       json=content)
-    if r.status_code != 200:
-        raise HTTPException(502, f"synapse refused state event: {r.status_code} {r.text}")
+    for event_type in EVENT_TYPES:
+        r = await http.put(f"{HS}/_matrix/client/v3/rooms/{quote(ROOM)}/state/{event_type}/{quote(pack_id)}",
+                           json=content)
+        if r.status_code != 200:
+            raise HTTPException(502, f"synapse refused {event_type}: {r.status_code} {r.text}")
 
 
 async def save_pack(pack: dict) -> None:
@@ -143,7 +147,7 @@ def fit_static(data: bytes) -> bytes:
 
 def ffmpeg_anim(src: Path, start: float, duration: float) -> bytes:
     duration = min(max(duration, 0.5), MAX_SECONDS)
-    attempts = [(15, 512, 75), (15, 512, 55), (12, 512, 45), (10, 384, 45), (10, 320, 35), (8, 256, 30)]
+    attempts = [(20, 512, 80), (15, 512, 70), (15, 512, 55), (12, 512, 45), (10, 384, 45), (8, 320, 35)]
     out = src.with_suffix(".out.webp")
     best = None
     for fps, side, q in attempts:
@@ -183,7 +187,7 @@ def pillow_anim(data: bytes, start: float, duration: float) -> bytes:
     if not frames:
         raise HTTPException(422, "start offset is past the end of the animation")
     out = b""
-    for step, side, q in [(1, 512, 75), (1, 512, 55), (2, 512, 50), (2, 384, 45), (3, 320, 40), (4, 256, 30)]:
+    for step, side, q in [(1, 512, 80), (1, 512, 65), (1, 512, 50), (2, 512, 50), (2, 384, 45), (3, 320, 40)]:
         sel = frames[::step]
         durs = [sum(durations[i:i + step]) for i in range(0, len(durations), step)]
         resized = []
@@ -231,8 +235,11 @@ def unique_id(pack: dict, base: str, taken: set[str] | None = None) -> str:
 async def room_packs() -> dict[str, dict]:
     r = await http.get(f"{HS}/_matrix/client/v3/rooms/{quote(ROOM)}/state")
     r.raise_for_status()
-    return {e["state_key"]: e["content"] for e in r.json()
-            if e["type"] == EVENT_TYPE and e["content"].get("images")}
+    packs = {}
+    for event_type in reversed(EVENT_TYPES):
+        packs.update({e["state_key"]: e["content"] for e in r.json()
+                      if e["type"] == event_type and e["content"].get("images")})
+    return packs
 
 
 @app.on_event("startup")
@@ -375,8 +382,8 @@ async def add_stickers(pack_id: str, files: list[UploadFile] = File(...),
         pack = read_pack(pack_id)
         added = []
         for stem, mxc, data, info in converted:
-            sid = unique_id(pack, f"{pack_id}-{slugify(stem)}")
-            sticker = {"id": sid, "body": stem.replace("-", " ").replace("_", " "), "url": mxc, "info": info}
+            sid = unique_id(pack, slugify(stem).replace("-", "_"))
+            sticker = {"id": sid, "body": stem, "url": mxc, "info": info}
             thumb_path(mxc).write_bytes(data)
             pack["stickers"].append(sticker)
             added.append(sticker)
