@@ -107,9 +107,7 @@ let packs = {};
 let widgetId = null;
 
 function mxcToUrl(mxc) {
-  const m = mxc.match(/^mxc:\/\/([^/]+)\/(.+)$/);
-  if (!m) return mxc;
-  return `${location.origin}/_matrix/media/v3/download/${m[1]}/${m[2]}`;
+  return `packs/thumbs/${mxc.split("/").pop()}.webp`;
 }
 
 // Element injects widgetId as a URL query param

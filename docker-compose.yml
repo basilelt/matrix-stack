@@ -70,7 +70,7 @@ services:
     restart: unless-stopped
 
   synapse:
-    image: matrixdotorg/synapse:v1.166.0
+    image: matrixdotorg/synapse:v1.167.0
     <<: *wud-synapse
     depends_on:
       postgres:
@@ -92,7 +92,7 @@ services:
     restart: unless-stopped
 
   mas:
-    image: ghcr.io/element-hq/matrix-authentication-service:1.30.0
+    image: ghcr.io/element-hq/matrix-authentication-service:1.31.0
     <<: *wud-mas
     profiles:
       - mas
@@ -447,6 +447,27 @@ services:
       - ./stickers/web/packs:/app/packs
     environment:
       TZ: ${TZ}
+    restart: unless-stopped
+
+  matrix-sticker-manager:
+    build:
+      context: ./stickers/manager
+    image: matrix-sticker-manager:local
+    <<: *wud-off
+    profiles:
+      - stickers
+    ports:
+      - "8096:8096"
+    volumes:
+      - ./stickers/config.json:/app/config.json:ro
+      - ./stickers/web/packs:/app/packs
+    environment:
+      TZ: ${TZ}
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8096/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
     restart: unless-stopped
 
   wud:

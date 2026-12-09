@@ -250,6 +250,24 @@ Hybrid setup: **MSC2545 native packs** (FluffyChat picker) + **maunium-style wid
 5. Copy the room ID (e.g. `!abc123:matrix.example.com`) → paste into `STICKERS_ROOM_ID` in `.env`.
 6. Run `./setup.sh` again to re-render configs.
 
+### Sticker manager (web UI)
+
+`matrix-sticker-manager` (profile `stickers`, port 8096, `stickers/manager/`, uv-managed deps) is the
+main way to manage packs: create/rename/reorder/delete packs, set a pack icon, rename/reorder/move/delete
+stickers, and drop any png/jpg/webp/gif/mp4/webm/mov to turn it into a sticker (fit to 512px WebP,
+animated for gif/video, ≤10 s with a start offset, re-encoded down to ≤500 KB). Homelab: served at
+`https://stickers.lan.bb-bbb.com` behind an Authentik proxy provider (`homelab-admins` only); the CT
+firewall only lets Authentik (.28) reach 8096. Do not route it through Caddy, which is public.
+
+- Every change writes both stores: the `im.ponies.room_emotes/<pack_id>` state event in the stickers
+  room (FluffyChat) and `web/packs/<id>.json` + `index.json` (Element widget). Pack id = state key and
+  never changes; rename only changes the title. Deleting a pack blanks its state event (`{}`); media
+  is never deleted, so already-sent stickers keep rendering.
+- On startup it adopts state-only packs (no manifest) so they can be managed, and backfills
+  `web/packs/thumbs/<media_id>.webp`. The widget loads those local thumbnails because Synapse's
+  authenticated media makes `/_matrix/media/v3/download` 404 for unauthenticated clients.
+- Uses `stickers_import_access_token` from `stickers/config.json`; the `@stickers` user needs PL ≥ 50.
+
 ### Importing a WhatsApp sticker pack
 
 Open the stickers room in any client, upload your `.wastickers` file as a file attachment — the bot picks it up automatically within a few seconds and reacts ✅ when the pack is live. Repeat for as many packs as you want.
@@ -308,16 +326,17 @@ curl -s -X PUT \
 
 Get your access token from Element → Settings → Help & About → Access Token.
 
-### Favorites space
+### Bots space
 
-To pin the stickers room (or any other room) inside a Favorites space:
+The space in `FAVORITES_SPACE_ID` (variable name kept for compatibility) is shown as **Bots** and holds
+the stickers room plus the bot DMs. To pin the stickers room (or any other room) inside it:
 
 1. Create a private space in FluffyChat (+ → New Space, invite-only, encryption off).
 2. Copy the space's room ID (FluffyChat: room info → Internal room ID).
 3. Set `FAVORITES_SPACE_ID=!<room-id>:matrix.example.com` in `.env` on the LXC.
 4. Re-run `./setup.sh` — it wires `m.space.child` (space → stickers room) and `m.space.parent` (stickers room → space) idempotently.
 
-To add more rooms to the Favorites space later, run this once per room (replace placeholders):
+To add more rooms to the space later, run this once per room (replace placeholders):
 ```bash
 curl -s -X PUT \
   "https://matrix.example.com/_matrix/client/v3/rooms/<SPACE_ID>/state/m.space.child/<ROOM_ID>" \
