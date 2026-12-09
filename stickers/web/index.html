@@ -179,7 +179,7 @@ function addTab(pack) {
 
 async function load() {
   try {
-    const indexRes = await fetch("packs/index.json");
+    const indexRes = await fetch("packs/index.json", { cache: "no-store" });
     if (!indexRes.ok) throw new Error(`HTTP ${indexRes.status} on packs/index.json`);
     const packIds = await indexRes.json();
 
@@ -189,7 +189,7 @@ async function load() {
     }
 
     const results = await Promise.allSettled(
-      packIds.map(id => fetch(`packs/${id}.json`).then(r => r.ok ? r.json() : Promise.reject(r.status)))
+      packIds.map(id => fetch(`packs/${id}.json`, { cache: "no-store" }).then(r => r.ok ? r.json() : Promise.reject(r.status)))
     );
     results.forEach(r => {
       if (r.status === "fulfilled" && r.value) {
