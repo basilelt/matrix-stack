@@ -1,21 +1,20 @@
 #!/usr/bin/env python3
-"""matrix-sticker-bot (E2EE) — watches stickers room for .wastickers uploads, auto-imports."""
+"""matrix-sticker-bot (E2EE) — forwards media and sticker packs posted in the stickers room to the sticker manager."""
 import asyncio
 import base64
 import importlib.util
 import json
 import logging
 import secrets
-import tempfile
+import time
 from pathlib import Path
-from typing import Optional
 
 import httpx
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from nio import (
     AsyncClient, AsyncClientConfig,
-    RoomMessageFile, RoomEncryptedFile, MegolmEvent, DownloadError,
+    RoomMessageMedia, RoomEncryptedMedia, StickerEvent, MegolmEvent, DownloadError,
     OlmUnverifiedDeviceError,
 )
 from nio.crypto import decrypt_attachment
@@ -25,7 +24,6 @@ _spec = importlib.util.spec_from_file_location("importer", Path(__file__).parent
 _importer = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_importer)
 load_config = _importer.load_config
-import_pack = _importer.import_pack
 
 LOG = logging.getLogger("sticker-bot")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s — %(message)s")
@@ -33,6 +31,8 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s — %(
 STORE_DIR = Path("/app/data/store")
 SEEN_FILE = Path("/app/data/seen.json")
 SEEN_MAX = 500
+SINCE_FILE = Path("/app/data/since_ts")
+MANAGER_URL = "http://matrix-sticker-manager:8096/api/import"
 DEVICE_ID = "STICKERBOT01"
 
 
@@ -65,6 +65,9 @@ class StickerBot:
         self.hs = cfg["homeserver_url"].rstrip("/")
         self.room_id = cfg["stickers_room_id"]
         self.seen = _load_seen()
+        if not SINCE_FILE.exists():
+            SINCE_FILE.write_text(str(int(time.time() * 1000)))
+        self.since = int(SINCE_FILE.read_text())
         STORE_DIR.mkdir(parents=True, exist_ok=True)
 
         domain = cfg["matrix_domain"]
@@ -131,65 +134,60 @@ class StickerBot:
                 LOG.warning("send_message failed: %s", exc)
                 return
 
-    async def _process(self, event_id: str, body: str, mxc: str,
-                       file_info: Optional[dict]) -> None:
-        if not body.lower().endswith(".wastickers"):
+    async def _process(self, event) -> None:
+        if event.event_id in self.seen or event.server_timestamp <= self.since:
             return
-        if event_id in self.seen:
-            return
-        self.seen.add(event_id)
+        self.seen.add(event.event_id)
         _save_seen(self.seen)
 
-        LOG.info("Processing upload: %s (%s)", body, event_id)
+        content = event.source.get("content", {})
+        file_info = content.get("file")
+        mxc = file_info["url"] if file_info else content.get("url")
+        if not mxc:
+            return
+        filename = content.get("filename") or content.get("body") or "sticker"
+        LOG.info("Processing upload: %s (%s)", filename, event.event_id)
         try:
             resp = await self.client.download(mxc)
             if isinstance(resp, DownloadError):
                 raise RuntimeError(f"Download error: {resp.message}")
-
             data = resp.body
             if file_info:
-                data = decrypt_attachment(
-                    data,
-                    file_info["key"]["k"],
-                    file_info["hashes"]["sha256"],
-                    file_info["iv"],
-                )
+                data = decrypt_attachment(data, file_info["key"]["k"], file_info["hashes"]["sha256"], file_info["iv"])
 
-            with tempfile.NamedTemporaryFile(suffix=".wastickers", delete=False) as tmp:
-                tmp.write(data)
-                tmp_path = Path(tmp.name)
+            async with httpx.AsyncClient(timeout=600) as http:
+                r = await http.post(MANAGER_URL, files={"file": (filename, data)})
+            if r.status_code != 200:
+                try:
+                    detail = r.json().get("detail")
+                except Exception:
+                    detail = r.text
+                raise RuntimeError(detail)
+            result = r.json()
 
-            token = self.client.access_token
-            display_name = Path(body).stem
-            result = await asyncio.get_event_loop().run_in_executor(
-                None, import_pack, self.cfg, token, tmp_path, display_name
-            )
-            tmp_path.unlink(missing_ok=True)
-
-            await self._react(event_id, "✅")
-            if result is not None:
-                pack_id, pack_title, n = result
-                await self._send_message(
-                    f"Imported '{pack_title}' ({n} stickers) — pack id {pack_id}"
-                )
+            await self._react(event.event_id, "✅")
+            if result["kind"] == "pack":
+                msg = f"Imported pack '{result['title']}' ({result['added']} stickers)"
+                if result["failed"]:
+                    msg += f", skipped {len(result['failed'])}: " + "; ".join(result["failed"])
             else:
-                await self._send_message(f"Imported {body}")
-
+                msg = f"Added '{result['sticker']['body']}' to {result['title']}"
+            await self._send_message(msg)
         except Exception as exc:
-            LOG.exception("Failed to import %s", body)
+            LOG.exception("Failed to import %s", filename)
             try:
-                await self._react(event_id, "❌")
-                await self._send_message(f"Import failed: {exc}")
+                await self._react(event.event_id, "❌")
+                await self._send_message(f"Import failed for {filename}: {exc}")
             except Exception:
                 pass
+        finally:
+            self.since = max(self.since, event.server_timestamp - 1)
+            SINCE_FILE.write_text(str(self.since))
 
-    async def _on_file(self, room, event: RoomMessageFile) -> None:
+    async def _on_media(self, room, event) -> None:
         if room.room_id != self.room_id or event.sender == self.client.user_id:
             return
-        content = event.source.get("content", {})
-        file_info = content.get("file")
-        mxc = file_info["url"] if file_info else event.url
-        asyncio.create_task(self._process(event.event_id, event.body, mxc, file_info))
+        asyncio.create_task(self._process(event))
 
     async def _on_megolm(self, room, event: MegolmEvent) -> None:
         if room.room_id == self.room_id:
@@ -288,11 +286,9 @@ class StickerBot:
             if not room_data:
                 return
             for event in room_data.timeline.events:
-                if isinstance(event, (RoomMessageFile, RoomEncryptedFile)):
-                    content = event.source.get("content", {})
-                    file_info = content.get("file")
-                    mxc = file_info["url"] if file_info else event.url
-                    asyncio.create_task(self._process(event.event_id, event.body, mxc, file_info))
+                if isinstance(event, (RoomMessageMedia, RoomEncryptedMedia, StickerEvent)):
+                    if event.sender != self.client.user_id:
+                        asyncio.create_task(self._process(event))
                 elif isinstance(event, MegolmEvent):
                     LOG.warning("Undecryptable event %s in catchup — re-send the file to import it", event.event_id)
         except Exception as exc:
@@ -306,8 +302,9 @@ class StickerBot:
         await self._setup_cross_signing()
         await self._catchup_initial_timeline(sync_resp)
 
-        self.client.add_event_callback(self._on_file, RoomMessageFile)
-        self.client.add_event_callback(self._on_file, RoomEncryptedFile)
+        self.client.add_event_callback(self._on_media, RoomMessageMedia)
+        self.client.add_event_callback(self._on_media, RoomEncryptedMedia)
+        self.client.add_event_callback(self._on_media, StickerEvent)
         self.client.add_event_callback(self._on_megolm, MegolmEvent)
 
         LOG.info("Watching room %s (E2EE)", self.room_id)

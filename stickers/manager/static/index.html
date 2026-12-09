@@ -182,13 +182,13 @@ function renderPack() {
     <p class="muted">${pack.stickers.length} stickers · id <code>${pack.id}</code> · drag stickers to reorder,
       or onto a pack on the left to move them.</p>
     <div id="drop">
-      <div><strong>Drop images or videos here</strong> (png, jpg, webp, gif, mp4, webm, mov…) or
+      <div><strong>Drop images or videos here</strong> (png, jpg, webp, heic, gif, mp4, webm, mov…) or a whole pack (.wastickers, .zip) or
         <button id="pick">choose files</button></div>
       <div class="opts muted">
         <label>Video start (s) <input type="number" id="start" value="0" min="0" step="0.1"></label>
         <label>Length (s, max 10) <input type="number" id="duration" value="10" min="0.5" max="10" step="0.5"></label>
       </div>
-      <input type="file" id="files" multiple accept="image/*,video/*" hidden>
+      <input type="file" id="files" multiple accept="image/*,video/*,.heic,.heif,.wastickers,.zip" hidden>
       <ul id="queue"></ul>
     </div>
     <div id="grid"></div>`;
@@ -280,18 +280,27 @@ function setupUpload(pack) {
 async function upload(pack, files) {
   const queue = $("#queue");
   const start = $("#start").value, duration = $("#duration").value;
-  let ok = 0;
+  let ok = 0, newPackId = null;
   for (const f of files) {
     const li = document.createElement("li");
     li.textContent = `${f.name}: converting…`;
     queue.append(li);
     const fd = new FormData();
-    fd.append("files", f);
+    const isPack = /\.(wastickers|zip)$/i.test(f.name);
+    fd.append(isPack ? "file" : "files", f);
     fd.append("start", start);
     fd.append("duration", duration);
     try {
-      const [s] = await api("POST", `api/packs/${pack.id}/stickers`, fd, true);
-      li.textContent = `${f.name}: added (${Math.round(s.info.size / 1024)} KB)`;
+      if (isPack) {
+        const r = await api("POST", "api/import", fd, true);
+        li.textContent = `${f.name}: new pack "${r.title}" with ${r.added} stickers` +
+          (r.failed.length ? ` (${r.failed.length} skipped)` : "");
+        if (r.failed.length) li.className = "err";
+        newPackId = r.pack;
+      } else {
+        const [s] = await api("POST", `api/packs/${pack.id}/stickers`, fd, true);
+        li.textContent = `${f.name}: added (${Math.round(s.info.size / 1024)} KB)`;
+      }
       ok++;
     } catch (e) {
       li.className = "err";
@@ -299,8 +308,9 @@ async function upload(pack, files) {
     }
   }
   if (ok) {
-    toast(`${ok} sticker${ok > 1 ? "s" : ""} added`);
+    toast(newPackId ? "Pack imported" : `${ok} sticker${ok > 1 ? "s" : ""} added`);
     const failed = [...queue.querySelectorAll(".err")].map(li => li.outerHTML).join("");
+    if (newPackId) current = newPackId;
     await load(true);
     $("#queue").innerHTML = failed;
   }

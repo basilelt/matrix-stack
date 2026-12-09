@@ -281,13 +281,26 @@ firewall only lets Authentik (.28) reach 8096. Do not route it through Caddy, wh
   with `sed -i` (new inode) is invisible to the container until `docker restart matrix-stack-caddy-1`;
   `caddy reload` alone keeps the old file.
 
-### Importing a WhatsApp sticker pack
+### Adding stickers from the stickers room (bot)
 
-Open the stickers room in any client, upload your `.wastickers` file as a file attachment — the bot picks it up automatically within a few seconds and reacts ✅ when the pack is live. Repeat for as many packs as you want.
+Post anything into the stickers room from any client: the bot (`stickers/bot.py`) downloads it and
+hands it to the manager's `POST /api/import` (container-to-container, `matrix-sticker-manager:8096`),
+so both paths share one conversion/cleanup:
 
-#### Fallback / bulk import (advanced)
+- **Single file** (image, GIF, video, HEIC, or a sticker from another pack): converted and added to
+  the **New** pack, created at the end of the tab list if missing. Sort it into a category in the manager.
+- **Pack** (`.wastickers`, or any `.zip` of images/videos): becomes a new pack at the end, named from
+  `metadata.json` or the file name. Never overwrites an existing pack (a name clash gets a suffix).
 
-If you prefer the CLI path or want to import a folder of WebP/PNG files:
+The bot reacts ✅ and replies with where it went, or ❌ with the reason. It skips everything that
+predates its first start (`data/since_ts`). The same pack/single-file import works by dropping files in
+the manager. The bot image is built `FROM` the previous image with only `bot.py` copied in, because
+`requirements.txt` is unpinned (see the stickers rebuild gotcha).
+
+#### Legacy CLI importer
+
+`import.py` (profile `stickers`, `matrix-sticker-importer`) still works but bypasses conversion and
+overwrites a pack with the same id. Prefer the manager or the bot:
 
 ```bash
 # copy pack to LXC

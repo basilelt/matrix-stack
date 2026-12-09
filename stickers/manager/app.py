@@ -5,6 +5,7 @@ import re
 import secrets
 import subprocess
 import tempfile
+import zipfile
 from io import BytesIO
 from pathlib import Path
 from urllib.parse import quote
@@ -399,33 +400,121 @@ async def order_stickers(pack_id: str, ids: list[str]):
         return pack
 
 
+async def convert_upload(raw: bytes, filename: str, start: float, duration: float) -> dict:
+    try:
+        data = await asyncio.to_thread(convert, raw, filename, start, duration)
+    except subprocess.TimeoutExpired:
+        raise HTTPException(422, f"{filename}: conversion timed out")
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(422, f"{filename}: not a supported image or video ({exc})")
+    data = clean_webp(data)
+    stem = Path(filename).stem or "sticker"
+    mxc = await upload(data, f"{slugify(stem)}.webp")
+    thumb_path(mxc).write_bytes(data)
+    img = Image.open(BytesIO(data))
+    return {"stem": stem, "url": mxc,
+            "info": {"mimetype": "image/webp", "size": len(data), "w": img.width, "h": img.height}}
+
+
+async def append_stickers(pack: dict, converted: list[dict]) -> list[dict]:
+    added = []
+    for c in converted:
+        sticker = {"id": unique_id(pack, slugify(c["stem"]).replace("-", "_")), "body": c["stem"],
+                   "url": c["url"], "info": c["info"]}
+        pack["stickers"].append(sticker)
+        added.append(sticker)
+    await save_pack(pack)
+    return added
+
+
+async def new_pack(title: str) -> dict:
+    index = read_index()
+    base = slugify(title)
+    pack_id = base
+    while pack_id in index or pack_id == "index" or (PACKS_DIR / f"{pack_id}.json").exists():
+        pack_id = f"{base}-{secrets.token_hex(2)}"
+    pack = {"title": title.strip() or pack_id, "id": pack_id, "stickers": []}
+    await save_pack(pack)
+    return pack
+
+
+PACK_EXTS = {".wastickers", ".zip"}
+MEDIA_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".heic", ".heif", ".avif", ".bmp", ".tif", ".tiff",
+              ".mp4", ".webm", ".mov", ".mkv", ".m4v", ".avi"}
+SKIP_STEMS = {"tray", "tray_image", "tray_animated", "tray_icon"}
+INBOX_ID, INBOX_TITLE = "new", "New"
+
+
+def read_pack_archive(raw: bytes, filename: str) -> tuple[str, list[tuple[str, bytes]]]:
+    with zipfile.ZipFile(BytesIO(raw)) as zf:
+        title = Path(filename).stem
+        if "metadata.json" in zf.namelist():
+            try:
+                meta = json.loads(zf.read("metadata.json"))
+                title = meta.get("name") or meta.get("title") or title
+            except Exception:
+                pass
+        entries = []
+        for name in sorted(zf.namelist()):
+            path = Path(name)
+            if name.endswith("/") or "__MACOSX" in path.parts or path.name.startswith("."):
+                continue
+            if path.suffix.lower() in MEDIA_EXTS and path.stem.lower() not in SKIP_STEMS:
+                entries.append((path.name, zf.read(name)))
+    return title, entries
+
+
+def is_pack_file(raw: bytes, filename: str) -> bool:
+    return Path(filename).suffix.lower() in PACK_EXTS or (
+        Path(filename).suffix.lower() not in MEDIA_EXTS and zipfile.is_zipfile(BytesIO(raw)))
+
+
 @app.post("/api/packs/{pack_id}/stickers")
 async def add_stickers(pack_id: str, files: list[UploadFile] = File(...),
                        start: float = Form(0), duration: float = Form(MAX_SECONDS)):
     read_pack(pack_id)
-    converted = []
-    for f in files:
-        raw = await f.read()
-        try:
-            data = await asyncio.to_thread(convert, raw, f.filename or "upload", start, duration)
-        except subprocess.TimeoutExpired:
-            raise HTTPException(422, f"{f.filename}: conversion timed out")
-        data = clean_webp(data)
-        mxc = await upload(data, f"{slugify(Path(f.filename or 'sticker').stem)}.webp")
-        img = Image.open(BytesIO(data))
-        converted.append((Path(f.filename or "sticker").stem, mxc, data,
-                          {"mimetype": "image/webp", "size": len(data), "w": img.width, "h": img.height}))
+    converted = [await convert_upload(await f.read(), f.filename or "sticker", start, duration) for f in files]
     async with lock:
-        pack = read_pack(pack_id)
-        added = []
-        for stem, mxc, data, info in converted:
-            sid = unique_id(pack, slugify(stem).replace("-", "_"))
-            sticker = {"id": sid, "body": stem, "url": mxc, "info": info}
-            thumb_path(mxc).write_bytes(data)
-            pack["stickers"].append(sticker)
-            added.append(sticker)
-        await save_pack(pack)
-        return added
+        return await append_stickers(read_pack(pack_id), converted)
+
+
+@app.post("/api/import")
+async def import_file(file: UploadFile = File(...), target: str = Form(""),
+                      start: float = Form(0), duration: float = Form(MAX_SECONDS)):
+    raw = await file.read()
+    filename = file.filename or "sticker"
+    if is_pack_file(raw, filename):
+        try:
+            title, entries = read_pack_archive(raw, filename)
+        except zipfile.BadZipFile:
+            raise HTTPException(422, f"{filename}: not a valid sticker pack archive")
+        if not entries:
+            raise HTTPException(422, f"{filename}: no images or videos inside")
+        converted, failed = [], []
+        for name, data in entries:
+            try:
+                converted.append(await convert_upload(data, name, 0, MAX_SECONDS))
+            except HTTPException as exc:
+                failed.append(f"{name}: {exc.detail}")
+        if not converted:
+            raise HTTPException(422, "; ".join(failed))
+        async with lock:
+            pack = await new_pack(title)
+            added = await append_stickers(pack, converted)
+        return {"kind": "pack", "pack": pack["id"], "title": pack["title"], "added": len(added), "failed": failed}
+    converted = await convert_upload(raw, filename, start, duration)
+    async with lock:
+        pack_id = target or INBOX_ID
+        if (PACKS_DIR / f"{pack_id}.json").exists():
+            pack = read_pack(pack_id)
+        elif pack_id == INBOX_ID:
+            pack = {"title": INBOX_TITLE, "id": INBOX_ID, "stickers": []}
+        else:
+            raise HTTPException(404, f"pack {pack_id} not found")
+        added = await append_stickers(pack, [converted])
+    return {"kind": "sticker", "pack": pack["id"], "title": pack["title"], "added": 1, "sticker": added[0]}
 
 
 class StickerPatch(BaseModel):
