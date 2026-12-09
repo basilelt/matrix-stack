@@ -140,7 +140,34 @@ window.onmessage = (ev) => {
   }
 };
 
+const RECENT_KEY = "stickerpicker.recent";
+const RECENT_MAX = 24;
+const RECENT_ID = "__recent";
+
+function readRecent() {
+  try { return JSON.parse(localStorage.getItem(RECENT_KEY)) || []; } catch { return []; }
+}
+
+function recentStickers() {
+  const byUrl = new Map();
+  for (const pack of Object.values(packs)) for (const st of pack.stickers || []) byUrl.set(st.url, st);
+  return readRecent().map(u => byUrl.get(u)).filter(Boolean);
+}
+
+function pushRecent(st) {
+  const urls = [st.url, ...readRecent().filter(u => u !== st.url)].slice(0, RECENT_MAX);
+  try { localStorage.setItem(RECENT_KEY, JSON.stringify(urls)); } catch {}
+  updateRecentTab();
+  if (currentPack === RECENT_ID && !searchEl.value) renderPack(RECENT_ID);
+}
+
+function updateRecentTab() {
+  const tab = document.querySelector(`.tab[data-id="${RECENT_ID}"]`);
+  if (tab) tab.hidden = recentStickers().length === 0;
+}
+
 function sendSticker(s) {
+  pushRecent(s);
   const name = s.body || s.id || "sticker";
   window.parent.postMessage({
     api: "fromWidget",
@@ -164,9 +191,10 @@ const norm = (t) => (t || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").t
 function renderPack(packId) {
   currentPack = packId;
   if (searchEl.value) searchEl.value = "";
-  const pack = packs[packId];
   document.querySelectorAll(".tab").forEach(t =>
     t.classList.toggle("active", t.dataset.id === packId));
+  if (packId === RECENT_ID) return renderStickers(recentStickers(), "Nothing sent yet.");
+  const pack = packs[packId];
   renderStickers(pack && pack.stickers, "No stickers in this pack.");
 }
 
@@ -211,13 +239,13 @@ function renderStickers(list, empty) {
   });
 }
 
-function addTab(pack) {
+function addTab(pack, prepend) {
   const btn = document.createElement("button");
   btn.className = "tab";
   btn.dataset.id = pack.id;
   btn.textContent = pack.title;
   btn.addEventListener("click", () => renderPack(pack.id));
-  tabsEl.appendChild(btn);
+  if (prepend) tabsEl.prepend(btn); else tabsEl.appendChild(btn);
 }
 
 async function load() {
@@ -241,10 +269,12 @@ async function load() {
       }
     });
 
-    const first = Object.keys(packs)[0];
+    addTab({ id: RECENT_ID, title: "🕘 Recent" }, true);
+    updateRecentTab();
+    const first = recentStickers().length ? RECENT_ID : Object.keys(packs)[0];
     if (first) renderPack(first);
-    searchEl.focus();
     else gridEl.innerHTML = '<div id="message">No sticker packs could be loaded.</div>';
+    searchEl.focus();
 
   } catch (e) {
     gridEl.innerHTML = `<div id="message">Failed to load packs:<br><code>${e.message}</code></div>`;
