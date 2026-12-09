@@ -155,6 +155,10 @@ content = textwrap.dedent("""\
         }}
     }}
     handle_path /stickerpicker/* {{
+        @thumbs path /packs/thumbs/*
+        @mutable not path /packs/thumbs/*
+        header @thumbs Cache-Control "public, max-age=31536000, immutable"
+        header @mutable Cache-Control "no-cache"
         root * /srv/stickerpicker
         file_server
     }}

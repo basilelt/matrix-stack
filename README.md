@@ -271,6 +271,10 @@ firewall only lets Authentik (.28) reach 8096. Do not route it through Caddy, wh
   `web/packs/thumbs/<media_id>.webp`. The widget loads those local thumbnails because Synapse's
   authenticated media makes `/_matrix/media/v3/download` 404 for unauthenticated clients.
 - Uses `stickers_import_access_token` from `stickers/config.json`; the `@stickers` user needs PL ≥ 50.
+- Caddy serves `/stickerpicker/` with `Cache-Control: no-cache` (thumbs: immutable, 1 year), otherwise
+  the Element widget kept showing stale packs. `caddy/Caddyfile` is a single-file bind mount: editing it
+  with `sed -i` (new inode) is invisible to the container until `docker restart matrix-stack-caddy-1`;
+  `caddy reload` alone keeps the old file.
 
 ### Importing a WhatsApp sticker pack
 
