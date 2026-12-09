@@ -19,7 +19,8 @@
 
   @media (prefers-color-scheme: dark) {
     body { background: #1a1a1a; color: #ddd; }
-    #tabs { background: #252525; border-color: #3a3a3a; }
+    #tabs, #searchbar { background: #252525; border-color: #3a3a3a; }
+    #search { background: #1a1a1a; border-color: #3a3a3a; color: #ddd; }
     .tab { color: #aaa; }
     .tab.active { background: #333; color: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.4); }
     .tab:hover:not(.active) { background: #2e2e2e; }
@@ -27,6 +28,16 @@
     #message { color: #888; }
   }
 
+  #searchbar { padding: 6px 8px 0; background: #efefef; flex-shrink: 0; }
+  #search {
+    width: 100%;
+    padding: 5px 10px;
+    border: 1px solid #ddd;
+    border-radius: 12px;
+    font: inherit;
+    font-size: 13px;
+    outline: none;
+  }
   #tabs {
     display: flex;
     gap: 4px;
@@ -97,6 +108,7 @@
 </style>
 </head>
 <body>
+<div id="searchbar"><input id="search" type="search" placeholder="Search stickers…" autocomplete="off"></div>
 <div id="tabs"></div>
 <div id="grid"><div id="message">Loading…</div></div>
 <script>
@@ -144,17 +156,48 @@ function sendSticker(s) {
   }, "*");
 }
 
+let currentPack = null;
+const searchEl = document.getElementById("search");
+
+const norm = (t) => (t || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[_-]+/g, " ");
+
 function renderPack(packId) {
+  currentPack = packId;
+  if (searchEl.value) searchEl.value = "";
   const pack = packs[packId];
-  gridEl.innerHTML = "";
   document.querySelectorAll(".tab").forEach(t =>
     t.classList.toggle("active", t.dataset.id === packId));
+  renderStickers(pack && pack.stickers, "No stickers in this pack.");
+}
 
-  if (!pack || !pack.stickers || pack.stickers.length === 0) {
-    gridEl.innerHTML = '<div id="message">No stickers in this pack.</div>';
+function renderSearch() {
+  const terms = norm(searchEl.value).split(" ").filter(Boolean);
+  if (!terms.length) return renderPack(currentPack);
+  document.querySelectorAll(".tab").forEach(t => t.classList.remove("active"));
+  const hits = [];
+  for (const pack of Object.values(packs)) {
+    const packName = norm(pack.title);
+    for (const s of pack.stickers || []) {
+      const hay = `${norm(s.body)} ${norm(s.id)} ${packName}`;
+      if (terms.every(t => hay.includes(t))) hits.push(s);
+    }
+  }
+  renderStickers(hits, "No sticker matches.");
+}
+
+searchEl.addEventListener("input", renderSearch);
+searchEl.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") { searchEl.value = ""; renderPack(currentPack); }
+  if (e.key === "Enter") { const first = gridEl.querySelector(".sticker"); if (first) first.click(); }
+});
+
+function renderStickers(list, empty) {
+  gridEl.innerHTML = "";
+  if (!list || !list.length) {
+    gridEl.innerHTML = `<div id="message">${empty}</div>`;
     return;
   }
-  pack.stickers.forEach(s => {
+  list.forEach(s => {
     const div = document.createElement("div");
     div.className = "sticker";
     div.title = s.body || s.id;
@@ -200,6 +243,7 @@ async function load() {
 
     const first = Object.keys(packs)[0];
     if (first) renderPack(first);
+    searchEl.focus();
     else gridEl.innerHTML = '<div id="message">No sticker packs could be loaded.</div>';
 
   } catch (e) {
