@@ -38,12 +38,6 @@ x-wud-caddy: &wud-caddy
     wud.tag.include: '^2\.\d+\.\d+-alpine$$'
     wud.compose.file: /wud/docker-compose.yml
 
-x-wud-sygnal: &wud-sygnal
-  labels:
-    wud.watch: "true"
-    wud.tag.include: '^v\d+\.\d+\.\d+$$'
-    wud.compose.file: /wud/docker-compose.yml
-
 x-wud-wud: &wud-wud
   labels:
     wud.watch: "true"
@@ -419,7 +413,7 @@ services:
 
   sygnal:
     image: matrixdotorg/sygnal:v0.17.0
-    <<: *wud-sygnal
+    <<: *wud-semver
     profiles:
       - sygnal
     environment:

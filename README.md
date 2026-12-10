@@ -481,6 +481,30 @@ curl -s -X POST https://notify.example.com/notify \
   -d '{"message": "Deploy finished"}'
 ```
 
+## Push gateway (Sygnal)
+
+`sygnal` (profile `sygnal`, `matrixdotorg/sygnal`, host port 8097 → 5000) delivers HairyChat push
+notifications through FCM HTTP v1. Apps `io.github.basilelt.hairychat` and
+`io.github.basilelt.hairychat.*` (the app appends the device ID, truncated to 64 chars) map to one
+`gcm`/`v1` pushkin. Sygnal rejects notify requests for any other app ID.
+
+1. In `.env`: `ENABLE_SYGNAL=true`, `HAIRYCHAT_FCM_PROJECT_ID`, and either
+   `HAIRYCHAT_FCM_SERVICE_ACCOUNT_JSON` or drop the file at `sygnal/service-account.json` (0600).
+   Both are Infisical secrets (project `proxmox-stack`, env `prod`); never commit the JSON.
+2. Render only the sygnal bits, not the whole script (it overwrites bot configs): copy
+   `sygnal/sygnal.yaml.tmpl` to the LXC, `envsubst` it into `sygnal/sygnal.yaml`, then
+   `COMPOSE_PROFILES=$(cat .compose-profiles) docker compose up -d sygnal` (add `sygnal` to `.compose-profiles`).
+3. Route: cloudflared ingress `push.<DOMAIN>` → `http://<LXC_IP>:8097`, DNS CNAME to the tunnel, firewall
+   IN `.7` → 8097 on CT 114 and OUT `.14:8097` on CT 104.
+4. Technitium needs `push.<DOMAIN>` A → the Cloudflare anycast IPs (same as `ncbackup`), NOT `.13`:
+   Synapse's `ip_range_blacklist` refuses private addresses for push, so it must resolve the public edge.
+
+Pusher URL to enter in HairyChat (Settings → Notifications → push gateway):
+`https://push.<DOMAIN>/_matrix/push/v1/notify`
+
+Check: `curl -s -X POST https://push.<DOMAIN>/_matrix/push/v1/notify -H 'Content-Type: application/json' -d '{"notification":{"devices":[{"app_id":"io.github.basilelt.hairychat.test","pushkey":"fake"}],"event_id":"$e","room_id":"!r:x","type":"m.room.message","prio":"high"}}'`
+returns `{"rejected":["fake"]}`.
+
 ## Verification checklist
 
 - [ ] `curl -s https://matrix.example.com/_matrix/client/versions | python3 -m json.tool` → JSON with `versions`
