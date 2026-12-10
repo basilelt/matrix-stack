@@ -541,7 +541,7 @@ fi
 
 if [[ "${ENABLE_SYGNAL:-false}" == "true" ]]; then
   log "Rendering sygnal/sygnal.yaml..."
-  mkdir -p "${SCRIPT_DIR}/sygnal/data"
+  mkdir -p "${SCRIPT_DIR}/sygnal"
   TMPL_PATH="${SCRIPT_DIR}/sygnal/sygnal.yaml.tmpl" OUT_PATH="${SCRIPT_DIR}/sygnal/sygnal.yaml" \
   python3 - <<'PY'
 import os, string
