@@ -33,6 +33,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s — %(
 STORE_DIR = Path("/app/data/store")
 SEEN_FILE = Path("/app/data/seen.json")
 SEEN_MAX = 500
+IMPORTED_FILE = Path("/app/data/imported.json")
 SINCE_FILE = Path("/app/data/since_ts")
 MANAGER_BASE = "http://matrix-sticker-manager:8096"
 MANAGER_URL = f"{MANAGER_BASE}/api/import"
@@ -73,6 +74,7 @@ class StickerBot:
             SINCE_FILE.write_text(str(int(time.time() * 1000)))
         self.since = int(SINCE_FILE.read_text())
         self.api = commands.ManagerApi(MANAGER_BASE)
+        self.imported: dict[str, str] = json.loads(IMPORTED_FILE.read_text()) if IMPORTED_FILE.exists() else {}
         STORE_DIR.mkdir(parents=True, exist_ok=True)
 
         domain = cfg["matrix_domain"]
@@ -179,6 +181,9 @@ class StickerBot:
                     msg += f", skipped {len(result['failed'])}: " + "; ".join(result["failed"])
             else:
                 msg = f"Added '{result['sticker']['body']}' to {result['title']}"
+                self.imported[event.event_id] = result["sticker"]["url"]
+                self.imported = dict(list(self.imported.items())[-SEEN_MAX:])
+                IMPORTED_FILE.write_text(json.dumps(self.imported))
             await self._send_message(msg)
         except Exception as exc:
             LOG.exception("Failed to import %s", filename)
@@ -195,6 +200,8 @@ class StickerBot:
         target = content.get("m.relates_to", {}).get("m.in_reply_to", {}).get("event_id")
         if not target:
             return None
+        if target in self.imported:
+            return self.imported[target]
         resp = await self.client.room_get_event(self.room_id, target)
         event = getattr(resp, "event", None)
         if event is None:
@@ -204,7 +211,7 @@ class StickerBot:
                 event = self.client.decrypt_event(event)
             except Exception:
                 return None
-        return event.source.get("content", {}).get("url")
+        return self.imported.get(target) or event.source.get("content", {}).get("url")
 
     async def _allowed(self, sender: str) -> bool:
         if not sender.endswith(":" + self.cfg["matrix_domain"]):
@@ -220,9 +227,7 @@ class StickerBot:
                 return
             content = event.source.get("content", {})
             body = commands.strip_reply_fallback(event.body)
-            reply = await self._replied_mxc(content) if len(commands.tokenize(body)) <= 1 else None
-            if reply is None and content.get("m.relates_to", {}).get("m.in_reply_to"):
-                reply = await self._replied_mxc(content)
+            reply = await self._replied_mxc(content)
             LOG.info("Command from %s: %s", event.sender, body.split("\n")[0][:120])
             await self._send_message(await commands.execute(self.api, body, reply), event.event_id)
         except Exception as exc:

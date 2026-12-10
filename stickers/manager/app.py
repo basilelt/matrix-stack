@@ -78,12 +78,21 @@ def find_sticker(pack: dict, sid: str) -> dict:
 state_content = resync.state_content
 
 
+async def put_retry(url: str, content: dict) -> httpx.Response:
+    for _ in range(5):
+        r = await http.put(url, json=content)
+        if r.status_code != 429:
+            break
+        await asyncio.sleep(min(r.json().get("retry_after_ms", 1000), 10_000) / 1000)
+    return r
+
+
 async def put_state(pack_id: str, content: dict) -> None:
     if len(json.dumps(content)) > STATE_LIMIT:
         raise HTTPException(413, "pack too large for one state event, split it into another pack")
     for event_type in EVENT_TYPES:
-        r = await http.put(f"{HS}/_matrix/client/v3/rooms/{quote(ROOM)}/state/{event_type}/{quote(pack_id)}",
-                           json=content)
+        r = await put_retry(f"{HS}/_matrix/client/v3/rooms/{quote(ROOM)}/state/{event_type}/{quote(pack_id)}",
+                            content)
         if r.status_code != 200:
             raise HTTPException(502, f"synapse refused {event_type}: {r.status_code} {r.text}")
 
@@ -93,7 +102,7 @@ async def put_order(index: list[str]) -> None:
     key = (resync.ORDER_EVENT, "")
     if state_cache.get(key) == content:
         return
-    r = await http.put(f"{HS}/_matrix/client/v3/rooms/{quote(ROOM)}/state/{resync.ORDER_EVENT}/", json=content)
+    r = await put_retry(f"{HS}/_matrix/client/v3/rooms/{quote(ROOM)}/state/{resync.ORDER_EVENT}/", content)
     if r.status_code != 200:
         raise HTTPException(502, f"synapse refused pack order: {r.status_code} {r.text}")
     state_cache[key] = content

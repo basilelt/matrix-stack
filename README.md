@@ -303,8 +303,22 @@ firewall only lets Authentik (.28) reach 8096. Do not route it through Caddy, wh
   FluffyChat still reads; the same `<pack_id>` state key, so clients that read both dedupe them and `web/packs/<id>.json` + `index.json` (Element widget). Pack id = state key and
   never changes; rename only changes the title. Deleting a pack blanks both state events (`{}`); media
   is never deleted, so already-sent stickers keep rendering.
-- On startup it adopts state-only packs (no manifest) so they can be managed, and backfills
-  `web/packs/thumbs/<media_id>.webp`. The widget loads those local thumbnails because Synapse's
+- **Room state is the source of truth.** The manager long-polls `/sync` (filtered to the pack events of
+  the stickers room, no timeline) and on every change re-reads the room state and rebuilds
+  `web/packs/*.json`, `index.json` and the thumbs from it (`resync.py`, pure functions, unit-tested), so edits
+  made in any client (HairyChat, FluffyChat, bot commands, `PUT` state) reach the manager UI (polls
+  `/api/rev` every 5 s) and the Element widget within a second or so. A full refresh also runs every 5 min and
+  after any sync error. Packs whose content is `{}` disappear; a pack is addressed by its state key (keys that
+  are not `[A-Za-z0-9][A-Za-z0-9_.-]*`, or `index`/`thumbs`, are ignored). The resync never writes room state,
+  so there are no echo loops. At startup the manager writes the ordering fields below where missing.
+- **Ordering fields** (extensions shared with HairyChat): state event
+  `io.github.basilelt.hairychat.pack_order` (state key `""`, `{"order": [packId, ...]}`; packs not listed come
+  after the listed ones, in their previous order) and `pack["io.github.basilelt.hairychat.order"] = [shortcode, ...]`
+  inside each pack event's `pack` object (Synapse sorts JSON keys, so image order would be lost otherwise;
+  shortcodes not listed follow in their previous order). Without the fields, the previous manifest order is kept.
+  Everything the manager writes maintains both (pack create/delete/reorder rewrites `pack_order`; sticker
+  add/move/rename/reorder/delete rewrite the pack's list). Unit tests: `cd stickers/manager && uv run python -m unittest discover -s tests`.
+- It also backfills `web/packs/thumbs/<media_id>.webp`. The widget loads those local thumbnails because Synapse's
   authenticated media makes `/_matrix/media/v3/download` 404 for unauthenticated clients.
 - Uses `stickers_import_access_token` from `stickers/config.json`; the `@stickers` user needs PL ≥ 50.
 - Every upload goes through `clean_webp`: a lossless RIFF rewrite that drops EXIF/XMP and turns a
@@ -330,8 +344,43 @@ so both paths share one conversion/cleanup:
 
 The bot reacts ✅ and replies with where it went, or ❌ with the reason. It skips everything that
 predates its first start (`data/since_ts`). The same pack/single-file import works by dropping files in
-the manager. The bot image is built `FROM` the previous image with only `bot.py` copied in, because
-`requirements.txt` is unpinned (see the stickers rebuild gotcha).
+the manager. The bot image is built `FROM` the previous image with only the scripts copied in, because
+`requirements.txt` is unpinned (see the stickers rebuild gotcha). Never `compose build` it (the importer
+service builds the unpinned `Dockerfile`); tag the current image first, then:
+
+```bash
+cd stickers && docker tag matrix-sticker-importer:local matrix-sticker-importer:rollback-$(date +%Y%m%d)
+docker build -f Dockerfile.bot --build-arg BASE=matrix-sticker-importer:rollback-$(date +%Y%m%d) \
+  -t matrix-sticker-importer:local .
+cd .. && COMPOSE_PROFILES=$(cat .compose-profiles) docker compose up -d --no-deps matrix-sticker-bot
+```
+
+Pinned stack in that image: matrix-nio 0.25.2, python-olm 3.2.16, httpx 0.28.1.
+
+#### Management commands
+
+Messages starting with `!stickers` in the stickers room are executed when the sender is a local user with
+power level ≥ 50 in that room (others get a refusal). The bot replies to the command message and calls the
+manager API (`stickers/commands.py`, pure parsing + resolution, unit-tested with
+`cd stickers && uv run --with httpx python -m unittest discover -s tests`). `<pack>` is a pack id or title,
+case- and accent-insensitive (quote titles with spaces).
+
+| Command | Effect |
+|---|---|
+| `!stickers help` | list the commands |
+| `!stickers list` / `list <pack>` | packs with counts, in order / shortcodes of a pack |
+| `!stickers rename <pack> <shortcode> <new>` | rename the shortcode (body too) |
+| `!stickers move <pack> <shortcode> <target_pack>` | move (shortcode gets a suffix on clash) |
+| `!stickers delete <pack> <shortcode>` | delete a sticker (media kept) |
+| `!stickers order <pack> <sc1> <sc2> ...` | listed shortcodes first, the rest keep their order |
+| `!stickers pack new <title>` / `pack rename <pack> <title>` / `pack delete <pack>` | pack lifecycle |
+| `!stickers pack order <p1> <p2> ...` | listed packs first |
+| `!stickers pack icon <pack> <shortcode>` | pack icon |
+
+Reply forms (handy on mobile): reply to a sticker with `!stickers rename <new>`, `move <pack>`, `delete` or
+`icon`; the sticker is found by its mxc URL across packs. This works for stickers sent from a pack and for
+images the bot imported (it remembers event id → imported mxc in `data/imported.json`); other posted images
+are re-encoded on import and cannot be matched, use the full form.
 
 #### Legacy CLI importer
 

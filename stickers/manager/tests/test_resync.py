@@ -40,6 +40,10 @@ class LivePacks(unittest.TestCase):
         events = [ev("m.room.image_pack", "a", {}), ev("im.ponies.room_emotes", "a", pack("A", ["x"]))]
         self.assertEqual(r.live_packs(events), {})
 
+    def test_unsafe_state_keys_are_ignored(self):
+        events = [ev("m.room.image_pack", k, pack("X", ["x"])) for k in ("", "index", "../a", "a/b", ".hidden", "ok-1")]
+        self.assertEqual(set(r.live_packs(events)), {"ok-1"})
+
     def test_empty_pack_is_live(self):
         self.assertIn("n", r.live_packs([ev("m.room.image_pack", "n", {"pack": {"display_name": "N"}, "images": {}})]))
 

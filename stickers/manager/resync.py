@@ -1,3 +1,7 @@
+import re
+
+SAFE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
+RESERVED_IDS = {"index", "thumbs"}
 PACK_TYPES = ("m.room.image_pack", "im.ponies.room_emotes")
 ORDER_EVENT = "io.github.basilelt.hairychat.pack_order"
 ORDER_KEY = "io.github.basilelt.hairychat.order"
@@ -12,6 +16,8 @@ def live_packs(events: list[dict]) -> dict[str, dict]:
     stable, legacy = by_type.values()
     packs = {}
     for key in {*stable, *legacy}:
+        if not SAFE_ID.fullmatch(key) or key in RESERVED_IDS:
+            continue
         content = stable[key] if key in stable else legacy[key]
         if content.get("pack") is not None or content.get("images") is not None:
             packs[key] = content
