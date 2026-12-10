@@ -327,6 +327,15 @@ $("#newPack").onsubmit = async (e) => {
 };
 
 load().catch(e => { $("#main").innerHTML = `<div class="empty">Failed to load: ${e.message}</div>`; });
+
+let seenRev = null;
+setInterval(async () => {
+  try {
+    const { rev } = await api("GET", "api/rev");
+    if (seenRev !== null && rev !== seenRev && !document.querySelector(".dragging, input:focus, select:focus")) await load(true);
+    if (!document.querySelector(".dragging, input:focus, select:focus") || seenRev === null) seenRev = rev;
+  } catch {}
+}, 5000);
 </script>
 </body>
 </html>

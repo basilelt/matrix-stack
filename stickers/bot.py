@@ -14,10 +14,12 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from nio import (
     AsyncClient, AsyncClientConfig,
-    RoomMessageMedia, RoomEncryptedMedia, StickerEvent, MegolmEvent, DownloadError,
+    RoomMessageMedia, RoomEncryptedMedia, RoomMessageText, StickerEvent, MegolmEvent, DownloadError,
     OlmUnverifiedDeviceError,
 )
 from nio.crypto import decrypt_attachment
+
+import commands
 
 # Load import.py helpers via importlib (module name 'import' is a Python keyword)
 _spec = importlib.util.spec_from_file_location("importer", Path(__file__).parent / "import.py")
@@ -32,7 +34,9 @@ STORE_DIR = Path("/app/data/store")
 SEEN_FILE = Path("/app/data/seen.json")
 SEEN_MAX = 500
 SINCE_FILE = Path("/app/data/since_ts")
-MANAGER_URL = "http://matrix-sticker-manager:8096/api/import"
+MANAGER_BASE = "http://matrix-sticker-manager:8096"
+MANAGER_URL = f"{MANAGER_BASE}/api/import"
+MIN_POWER = 50
 DEVICE_ID = "STICKERBOT01"
 
 
@@ -68,6 +72,7 @@ class StickerBot:
         if not SINCE_FILE.exists():
             SINCE_FILE.write_text(str(int(time.time() * 1000)))
         self.since = int(SINCE_FILE.read_text())
+        self.api = commands.ManagerApi(MANAGER_BASE)
         STORE_DIR.mkdir(parents=True, exist_ok=True)
 
         domain = cfg["matrix_domain"]
@@ -122,8 +127,10 @@ class StickerBot:
                 LOG.warning("react failed: %s", exc)
                 return
 
-    async def _send_message(self, body: str) -> None:
+    async def _send_message(self, body: str, reply_to: str | None = None) -> None:
         content = {"msgtype": "m.text", "body": body}
+        if reply_to:
+            content["m.relates_to"] = {"m.in_reply_to": {"event_id": reply_to}}
         for _ in range(3):
             try:
                 await self.client.room_send(self.room_id, "m.room.message", content)
@@ -183,6 +190,55 @@ class StickerBot:
         finally:
             self.since = max(self.since, event.server_timestamp - 1)
             SINCE_FILE.write_text(str(self.since))
+
+    async def _replied_mxc(self, content: dict) -> str | None:
+        target = content.get("m.relates_to", {}).get("m.in_reply_to", {}).get("event_id")
+        if not target:
+            return None
+        resp = await self.client.room_get_event(self.room_id, target)
+        event = getattr(resp, "event", None)
+        if event is None:
+            return None
+        if isinstance(event, MegolmEvent):
+            try:
+                event = self.client.decrypt_event(event)
+            except Exception:
+                return None
+        return event.source.get("content", {}).get("url")
+
+    async def _allowed(self, sender: str) -> bool:
+        if not sender.endswith(":" + self.cfg["matrix_domain"]):
+            return False
+        resp = await self.client.room_get_state_event(self.room_id, "m.room.power_levels")
+        content = getattr(resp, "content", None)
+        return content is not None and commands.user_power(content, sender) >= MIN_POWER
+
+    async def _command(self, event) -> None:
+        try:
+            if not await self._allowed(event.sender):
+                await self._send_message(f"Sticker commands need power level {MIN_POWER} in this room.", event.event_id)
+                return
+            content = event.source.get("content", {})
+            body = commands.strip_reply_fallback(event.body)
+            reply = await self._replied_mxc(content) if len(commands.tokenize(body)) <= 1 else None
+            if reply is None and content.get("m.relates_to", {}).get("m.in_reply_to"):
+                reply = await self._replied_mxc(content)
+            LOG.info("Command from %s: %s", event.sender, body.split("\n")[0][:120])
+            await self._send_message(await commands.execute(self.api, body, reply), event.event_id)
+        except Exception as exc:
+            LOG.exception("Command failed")
+            await self._send_message(f"Error: {exc}", event.event_id)
+
+    async def _on_text(self, room, event) -> None:
+        if room.room_id != self.room_id or event.sender == self.client.user_id:
+            return
+        if not commands.is_command(commands.strip_reply_fallback(event.body)):
+            return
+        if event.event_id in self.seen:
+            return
+        self.seen.add(event.event_id)
+        _save_seen(self.seen)
+        asyncio.create_task(self._command(event))
 
     async def _on_media(self, room, event) -> None:
         if room.room_id != self.room_id or event.sender == self.client.user_id:
@@ -305,6 +361,7 @@ class StickerBot:
         self.client.add_event_callback(self._on_media, RoomMessageMedia)
         self.client.add_event_callback(self._on_media, RoomEncryptedMedia)
         self.client.add_event_callback(self._on_media, StickerEvent)
+        self.client.add_event_callback(self._on_text, RoomMessageText)
         self.client.add_event_callback(self._on_megolm, MegolmEvent)
 
         LOG.info("Watching room %s (E2EE)", self.room_id)

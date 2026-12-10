@@ -18,13 +18,15 @@ from PIL import Image, ImageSequence
 from pillow_heif import register_heif_opener
 from pydantic import BaseModel
 
+import resync
+
 register_heif_opener()
 
 CONFIG_PATH = Path("/app/config.json")
 PACKS_DIR = Path("/app/packs")
 THUMBS_DIR = PACKS_DIR / "thumbs"
 STATIC_DIR = Path(__file__).parent / "static"
-EVENT_TYPES = ("m.room.image_pack", "im.ponies.room_emotes")
+EVENT_TYPES = resync.PACK_TYPES
 MAX_SIDE = 512
 MAX_BYTES = 2_000_000
 MAX_SECONDS = 10
@@ -38,6 +40,9 @@ AUTH = {"Authorization": f"Bearer {TOKEN}"}
 
 app = FastAPI()
 lock = asyncio.Lock()
+state_cache: dict[tuple[str, str], dict] = {}
+rev = 0
+SID_RE = re.compile(r"[\w.+-]{1,64}")
 http = httpx.AsyncClient(timeout=120, headers=AUTH)
 
 
@@ -70,15 +75,7 @@ def find_sticker(pack: dict, sid: str) -> dict:
     raise HTTPException(404, f"sticker {sid} not found")
 
 
-def state_content(pack: dict) -> dict:
-    meta = {"display_name": pack["title"], "usage": ["sticker"]}
-    if pack.get("avatar_url"):
-        meta["avatar_url"] = pack["avatar_url"]
-    return {
-        "pack": meta,
-        "images": {s["id"]: {"url": s["url"], "body": s["body"], "usage": ["sticker"], "info": s["info"]}
-                   for s in pack["stickers"]},
-    }
+state_content = resync.state_content
 
 
 async def put_state(pack_id: str, content: dict) -> None:
@@ -91,13 +88,28 @@ async def put_state(pack_id: str, content: dict) -> None:
             raise HTTPException(502, f"synapse refused {event_type}: {r.status_code} {r.text}")
 
 
+async def put_order(index: list[str]) -> None:
+    content = {"order": index}
+    key = (resync.ORDER_EVENT, "")
+    if state_cache.get(key) == content:
+        return
+    r = await http.put(f"{HS}/_matrix/client/v3/rooms/{quote(ROOM)}/state/{resync.ORDER_EVENT}/", json=content)
+    if r.status_code != 200:
+        raise HTTPException(502, f"synapse refused pack order: {r.status_code} {r.text}")
+    state_cache[key] = content
+
+
+async def save_index(index: list[str]) -> None:
+    write_json(PACKS_DIR / "index.json", index)
+    await put_order(index)
+
+
 async def save_pack(pack: dict) -> None:
     await put_state(pack["id"], state_content(pack))
     write_json(PACKS_DIR / f"{pack['id']}.json", pack)
     index = read_index()
     if pack["id"] not in index:
-        index.append(pack["id"])
-        write_json(PACKS_DIR / "index.json", index)
+        await save_index([*index, pack["id"]])
 
 
 async def download(mxc: str) -> bytes:
@@ -270,35 +282,108 @@ def unique_id(pack: dict, base: str, taken: set[str] | None = None) -> str:
     return sid
 
 
-async def room_packs() -> dict[str, dict]:
+def load_manifests() -> dict[str, dict]:
+    return {p: json.loads((PACKS_DIR / f"{p}.json").read_text()) for p in read_index()
+            if (PACKS_DIR / f"{p}.json").exists()}
+
+
+async def fetch_state() -> list[dict]:
     r = await http.get(f"{HS}/_matrix/client/v3/rooms/{quote(ROOM)}/state")
     r.raise_for_status()
-    packs = {}
-    for event_type in reversed(EVENT_TYPES):
-        packs.update({e["state_key"]: e["content"] for e in r.json()
-                      if e["type"] == event_type and e["content"].get("images")})
-    return packs
+    events = r.json()
+    state_cache.clear()
+    state_cache.update({(e["type"], e["state_key"]): e["content"] for e in events if e["type"] in resync.STATE_TYPES})
+    return events
+
+
+async def refresh() -> bool:
+    global rev
+    _, preview = resync.build(await fetch_state(), read_index(), load_manifests())
+    for pack in preview.values():
+        for s in pack["stickers"]:
+            try:
+                await ensure_thumb(s)
+            except Exception as exc:
+                print(f"thumb {s['url']}: {exc}", flush=True)
+    async with lock:
+        events = await fetch_state()
+        if not resync.live_packs(events) and read_index():
+            print("resync: room has no packs, keeping manifests", flush=True)
+            return False
+        old_index, old_packs = read_index(), load_manifests()
+        index, packs = resync.build(events, old_index, old_packs)
+        changed = False
+        for pid, pack in packs.items():
+            if old_packs.get(pid) != pack:
+                write_json(PACKS_DIR / f"{pid}.json", pack)
+                changed = True
+        for pid in old_index:
+            if pid not in packs:
+                (PACKS_DIR / f"{pid}.json").unlink(missing_ok=True)
+                changed = True
+        if index != old_index:
+            write_json(PACKS_DIR / "index.json", index)
+            changed = True
+        if changed:
+            rev += 1
+            print(f"resync: {len(index)} packs updated from room state", flush=True)
+        return changed
+
+
+async def bootstrap_order() -> None:
+    async with lock:
+        events = await fetch_state()
+        live = resync.live_packs(events)
+        index = read_index()
+        if resync.order_event(events) is None:
+            await put_order(index)
+        for pid, pack in load_manifests().items():
+            if pid in live and resync.image_order(live[pid]) != [s["id"] for s in pack["stickers"]]:
+                try:
+                    await put_state(pid, state_content(pack))
+                except HTTPException as exc:
+                    print(f"bootstrap {pid}: {exc.detail}", flush=True)
+
+
+async def sync_loop() -> None:
+    flt = json.dumps({
+        "presence": {"not_types": ["*"]}, "account_data": {"not_types": ["*"]},
+        "room": {"rooms": [ROOM], "timeline": {"limit": 0}, "ephemeral": {"not_types": ["*"]},
+                 "account_data": {"not_types": ["*"]}, "state": {"types": resync.STATE_TYPES}},
+    })
+    url = f"{HS}/_matrix/client/v3/sync"
+    since = None
+    last_full = 0.0
+    while True:
+        try:
+            if since is None:
+                since = (await http.get(url, params={"filter": flt, "timeout": 0})).json()["next_batch"]
+                await refresh()
+                await bootstrap_order()
+                last_full = time.time()
+                continue
+            r = await http.get(url, params={"filter": flt, "since": since, "timeout": 30000})
+            r.raise_for_status()
+            data = r.json()
+            since = data["next_batch"]
+            if ROOM in data.get("rooms", {}).get("join", {}) or time.time() - last_full > 300:
+                await refresh()
+                last_full = time.time()
+        except Exception as exc:
+            print(f"resync: {exc!r}", flush=True)
+            since = None
+            await asyncio.sleep(5)
 
 
 @app.on_event("startup")
-async def adopt_orphans() -> None:
-    async with lock:
-        index = read_index()
-        for pack_id, content in (await room_packs()).items():
-            if (PACKS_DIR / f"{pack_id}.json").exists():
-                continue
-            pack = {
-                "title": content.get("pack", {}).get("display_name") or pack_id,
-                "id": pack_id,
-                "stickers": [{"id": k, "body": v.get("body", k), "url": v["url"], "info": v.get("info", {})}
-                             for k, v in content["images"].items()],
-            }
-            if content.get("pack", {}).get("avatar_url"):
-                pack["avatar_url"] = content["pack"]["avatar_url"]
-            write_json(PACKS_DIR / f"{pack_id}.json", pack)
-            index.append(pack_id)
-        write_json(PACKS_DIR / "index.json", index)
+async def start_background() -> None:
+    app.state.sync = asyncio.create_task(sync_loop())
     app.state.backfill = asyncio.create_task(backfill_thumbs())
+
+
+@app.get("/api/rev")
+async def get_rev():
+    return {"rev": rev}
 
 
 async def backfill_thumbs() -> None:
@@ -375,7 +460,7 @@ async def delete_pack(pack_id: str):
         pack = read_pack(pack_id)
         await put_state(pack_id, {})
         (PACKS_DIR / f"{pack_id}.json").unlink()
-        write_json(PACKS_DIR / "index.json", [p for p in read_index() if p != pack_id])
+        await save_index([p for p in read_index() if p != pack_id])
         return {"deleted": pack_id, "stickers": len(pack["stickers"])}
 
 
@@ -385,7 +470,7 @@ async def order_packs(ids: list[str]):
         index = read_index()
         if sorted(ids) != sorted(index):
             raise HTTPException(409, "pack list changed, reload")
-        write_json(PACKS_DIR / "index.json", ids)
+        await save_index(ids)
         return ids
 
 
@@ -519,6 +604,7 @@ async def import_file(file: UploadFile = File(...), target: str = Form(""),
 
 
 class StickerPatch(BaseModel):
+    id: str | None = None
     body: str | None = None
     move_to: str | None = None
 
@@ -528,6 +614,12 @@ async def patch_sticker(pack_id: str, sid: str, body: StickerPatch):
     async with lock:
         pack = read_pack(pack_id)
         sticker = find_sticker(pack, sid)
+        if body.id and body.id != sid:
+            if not SID_RE.fullmatch(body.id):
+                raise HTTPException(422, "shortcode may only use letters, digits, _ . + - (max 64)")
+            if any(s["id"] == body.id for s in pack["stickers"]):
+                raise HTTPException(409, f"shortcode {body.id} already exists in {pack['title']}")
+            sticker["id"] = body.id
         if body.body is not None and body.body.strip():
             sticker["body"] = body.body.strip()
         if body.move_to and body.move_to != pack_id:

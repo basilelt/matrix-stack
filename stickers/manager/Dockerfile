@@ -8,7 +8,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg curl \
 WORKDIR /app
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev --no-install-project
-COPY app.py .
+COPY app.py resync.py ./
 COPY static ./static
 
 ENV PATH="/app/.venv/bin:$PATH"
