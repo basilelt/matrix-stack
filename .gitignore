@@ -4,3 +4,7 @@
 *.pyc
 .claude/
 *.egg-info/
+
+sygnal/sygnal.yaml
+sygnal/service-account.json
+sygnal/data/

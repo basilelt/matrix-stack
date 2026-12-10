@@ -536,6 +536,30 @@ PY
 fi
 
 ###############################################################################
+# 8b. Render sygnal/sygnal.yaml (+ FCM service account) for the HairyChat push gateway
+###############################################################################
+
+if [[ "${ENABLE_SYGNAL:-false}" == "true" ]]; then
+  log "Rendering sygnal/sygnal.yaml..."
+  mkdir -p "${SCRIPT_DIR}/sygnal/data"
+  TMPL_PATH="${SCRIPT_DIR}/sygnal/sygnal.yaml.tmpl" OUT_PATH="${SCRIPT_DIR}/sygnal/sygnal.yaml" \
+  python3 - <<'PY'
+import os, string
+
+with open(os.environ["TMPL_PATH"]) as f:
+    template = string.Template(f.read())
+with open(os.environ["OUT_PATH"], "w") as f:
+    f.write(template.safe_substitute(os.environ))
+PY
+  SYGNAL_SA="${SCRIPT_DIR}/sygnal/service-account.json"
+  if [[ -n "${HAIRYCHAT_FCM_SERVICE_ACCOUNT_JSON:-}" ]]; then
+    (umask 077; printf '%s' "${HAIRYCHAT_FCM_SERVICE_ACCOUNT_JSON}" > "${SYGNAL_SA}")
+  fi
+  [[ -s "${SYGNAL_SA}" ]] || warn "sygnal/service-account.json missing — sygnal will not start."
+  ok "sygnal/sygnal.yaml rendered."
+fi
+
+###############################################################################
 # 9b. Render stickers/config.json from template
 ###############################################################################
 
@@ -594,6 +618,10 @@ fi
 
 if [[ "${ENABLE_CLAUDE_NOTIFY:-false}" == "true" ]]; then
   PROFILES+=("claude-notify")
+fi
+
+if [[ "${ENABLE_SYGNAL:-false}" == "true" ]]; then
+  PROFILES+=("sygnal")
 fi
 
 if [[ "${ENABLE_STICKERS:-false}" == "true" ]]; then

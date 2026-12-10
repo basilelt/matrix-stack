@@ -1,0 +1,36 @@
+log:
+  setup:
+    version: 1
+    formatters:
+      normal:
+        format: "%(asctime)s [%(process)d] %(levelname)-5s %(message)s"
+    handlers:
+      stdout:
+        class: logging.StreamHandler
+        formatter: normal
+        stream: ext://sys.stdout
+    root:
+      handlers: ["stdout"]
+      level: INFO
+  access:
+    x_forwarded_for: true
+
+http:
+  bind_addresses: ["0.0.0.0"]
+  port: 5000
+
+database:
+  type: sqlite3
+  database: /data/sygnal.db
+
+apps:
+  io.github.basilelt.hairychat:
+    type: gcm
+    api_version: v1
+    project_id: ${HAIRYCHAT_FCM_PROJECT_ID}
+    service_account_file: /secrets/service-account.json
+  io.github.basilelt.hairychat.*:
+    type: gcm
+    api_version: v1
+    project_id: ${HAIRYCHAT_FCM_PROJECT_ID}
+    service_account_file: /secrets/service-account.json
