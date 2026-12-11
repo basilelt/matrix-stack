@@ -242,12 +242,15 @@ from `stickers/web/klipy.json` (rendered by `render-configs.sh` from `KLIPY_APP_
 the key is public by design). Testing-mode keys allow 100 requests/hour.
 
 Sending a GIF: the widget asks Element for an OpenID token (`get_openid`, Element shows a one-time
-"verify your identity" prompt) and POSTs it with the chosen Klipy WebP URL to
+"verify your identity" prompt) and POSTs it with the chosen Klipy GIF/WebP/MP4 URLs to
 `/stickerpicker/api/gif`, the only manager path Caddy exposes publicly. The manager checks the
 token via `/_matrix/federation/v1/openid/userinfo` (must be a local user), fetches only
-`https://static.klipy.com/*.webp|.mp4` without redirects (2MB cap), uses the WebP when animated or
-converts the MP4 with the sticker pipeline otherwise, strips EXIF, uploads it as the sticker bot and
-returns the mxc; the widget sends it as `m.sticker`. Note: uploading Klipy media to the homeserver
+`https://static.klipy.com/*.gif|.webp|.mp4` without redirects, uploads the real GIF (`md` size,
+8MB cap) as `image/gif` as the sticker bot and returns the mxc. Items without a GIF fall back to the
+WebP (2MB cap, MP4 converted when the WebP is static). The widget sends it as a regular `m.image`
+message via widget `send_event` (capability
+`org.matrix.msc2762.send.event:m.room.message#m.image`, Element asks once to approve it), so it
+shows as a GIF, not a sticker. Unlike stickers, Element does not close the picker after sending. Note: uploading Klipy media to the homeserver
 goes against Klipy's integration terms (no re-hosting without written approval), accepted knowingly.
 
 ## Discord bridge: locally patched build

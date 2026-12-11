@@ -238,7 +238,7 @@ window.onmessage = (ev) => {
   }
 
   if (req.action === "capabilities") {
-    window.parent.postMessage({ ...req, response: { capabilities: ["m.sticker"] } }, "*");
+    window.parent.postMessage({ ...req, response: { capabilities: ["m.sticker", "org.matrix.msc2762.send.event:m.room.message#m.image"] } }, "*");
   } else if (req.action === "theme_change") {
     window.setWidgetTheme(req.data && req.data.name);
     window.parent.postMessage({ ...req, response: {} }, "*");
@@ -348,6 +348,7 @@ const MODE_KEY = "stickerpicker.mode";
 const TRENDING_KEY = "stickerpicker.klipy.trending";
 const TRENDING_TTL = 30 * 60 * 1000;
 const GIF_MAX_BYTES = 2000000;
+const GIF_SEND_MAX_BYTES = 8000000;
 let mode = "stickers";
 let stickerQuery = "";
 let gifQuery = "";
@@ -448,6 +449,14 @@ function pickFile(item, sizes) {
   return null;
 }
 
+function pickGif(item, sizes) {
+  for (const size of sizes) {
+    const f = item.file && item.file[size] && item.file[size].gif;
+    if (f && f.url && (!f.size || f.size <= GIF_SEND_MAX_BYTES)) return f.url;
+  }
+  return "";
+}
+
 function renderGifs(append) {
   const items = gifState.items;
   if (!append) gridEl.innerHTML = "";
@@ -477,12 +486,16 @@ async function sendGif(item, file, tile) {
     const r = await fetch("api/gif", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ openid: token, url: file.url, mp4: file.mp4 || "", title: item.title || "" }),
+      body: JSON.stringify({ openid: token, url: file.url, mp4: file.mp4 || "", gif: pickGif(item, ["md", "hd", "sm"]), title: item.title || "" }),
     });
     if (r.status === 403) openid = null;
     if (!r.ok) throw new Error(`Could not send the GIF (${r.status})`);
     const media = await r.json();
-    postSticker({ id: item.slug || "gif", body: media.body, url: media.url, info: media.info });
+    const sent = await widgetRequest("send_event", {
+      type: "m.room.message",
+      content: { msgtype: "m.image", body: media.body, url: media.url, info: media.info },
+    });
+    if (sent.error) throw new Error(`Element refused to send the GIF: ${sent.error.message}`);
     klipy().then(base => fetch(`${base}share/${encodeURIComponent(item.slug)}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },

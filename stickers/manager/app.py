@@ -275,9 +275,9 @@ def convert(data: bytes, filename: str, start: float, duration: float) -> bytes:
         return ffmpeg_anim(src, start, duration)
 
 
-async def upload(data: bytes, filename: str) -> str:
+async def upload(data: bytes, filename: str, mimetype: str = "image/webp") -> str:
     r = await http.post(f"{HS}/_matrix/media/v3/upload", params={"filename": filename},
-                        headers={"Content-Type": "image/webp"}, content=data)
+                        headers={"Content-Type": mimetype}, content=data)
     if r.status_code != 200:
         raise HTTPException(502, f"upload failed: {r.status_code} {r.text}")
     return r.json()["content_uri"]
@@ -654,6 +654,7 @@ async def delete_sticker(pack_id: str, sid: str):
 
 
 GIF_HOSTS = {"static.klipy.com"}
+GIF_MAX_BYTES = 8_000_000
 plain = httpx.AsyncClient(timeout=30)
 openid_cache: dict[str, tuple[str, float]] = {}
 gif_cache: dict[str, dict] = {}
@@ -663,6 +664,7 @@ class GifSend(BaseModel):
     openid: str
     url: str
     mp4: str = ""
+    gif: str = ""
     title: str = ""
 
 
@@ -698,8 +700,20 @@ async def openid_user(token: str) -> str:
 @app.post("/api/gif")
 async def send_gif(body: GifSend):
     await openid_user(body.openid)
-    if not klipy_url(body.url, ".webp") or (body.mp4 and not klipy_url(body.mp4, ".mp4")):
+    if (not klipy_url(body.url, ".webp") or (body.mp4 and not klipy_url(body.mp4, ".mp4"))
+            or (body.gif and not klipy_url(body.gif, ".gif"))):
         raise HTTPException(400, "unsupported gif url")
+    if body.gif and body.gif not in gif_cache:
+        data = await fetch_capped(body.gif, GIF_MAX_BYTES)
+        with Image.open(BytesIO(data)) as im:
+            if im.format != "GIF":
+                raise HTTPException(422, "klipy file is not a gif")
+            w, h = im.size
+        url = await upload(data, "gif.gif", "image/gif")
+        gif_cache[body.gif] = {"url": url, "info": {"mimetype": "image/gif", "size": len(data), "w": w, "h": h}}
+    title = (body.title or "gif").strip()[:100]
+    if body.gif:
+        return {**gif_cache[body.gif], "body": title}
     if body.url not in gif_cache:
         data = await fetch_capped(body.url, MAX_BYTES)
         if not is_animated_image(data) and body.mp4:
@@ -710,7 +724,6 @@ async def send_gif(body: GifSend):
             w, h = im.size
         url = await upload(data, "gif.webp")
         gif_cache[body.url] = {"url": url, "info": {"mimetype": "image/webp", "size": len(data), "w": w, "h": h}}
-    title = (body.title or "gif").strip()[:100]
     return {**gif_cache[body.url], "body": title}
 
 
