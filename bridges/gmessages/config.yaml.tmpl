@@ -40,7 +40,7 @@ bridge:
   username_template: "gmessages_{{.}}"
   displayname_template: "{{.}} (GMessages)"
   personal_filtering_spaces: true
-  # Don't kick Matrix users (e.g. translate-bot) who aren't in the remote chat.
+  # Don't kick Matrix users who aren't in the remote chat.
   kick_matrix_users: false
   delivery_receipts: false
   send_presence_on_typing: false
@@ -54,7 +54,6 @@ bridge:
   permissions:
     "${MATRIX_DOMAIN}": user
     "${BRIDGE_ADMIN_USER}": admin
-    "@translate-bot:${MATRIX_DOMAIN}": admin
 
 logging:
   min_level: info

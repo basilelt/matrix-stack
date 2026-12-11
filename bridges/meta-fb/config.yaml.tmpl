@@ -8,7 +8,7 @@ network:
 bridge:
   command_prefix: "!fb"
   personal_filtering_spaces: true
-  # Don't kick Matrix users (e.g. translate-bot) who aren't in the remote chat.
+  # Don't kick Matrix users who aren't in the remote chat.
   kick_matrix_users: false
   relay:
     enabled: false
@@ -17,7 +17,6 @@ bridge:
   permissions:
     "${MATRIX_DOMAIN}": user
     "${BRIDGE_ADMIN_USER}": admin
-    "@translate-bot:${MATRIX_DOMAIN}": admin
 
 backfill:
   enabled: true
