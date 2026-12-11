@@ -85,13 +85,13 @@ health check (validates well-known, homeserver reachability, legacy login routin
 `m.login.password` against `http://synapse:8008` directly (bypassing Caddy) breaks once MAS is
 enabled — Synapse itself returns 404/`M_UNRECOGNIZED` for `/login` under MAS delegation; only
 requests that pass through Caddy's `/_matrix/client/.../login` matcher get proxied to MAS.
-`translate-bot` and `claude-notify-bot` (`config.json.tmpl`) point `homeserver` at
+`claude-notify-bot` (`config.json.tmpl`) points `homeserver` at
 `http://caddy:8080` (not `http://synapse:8008`) for exactly this reason. `setup.sh`'s sticker-room
 provisioning (`_stk_admin_token`, `_admin_token`, `_stk_token` — the three `/login` calls around
 lines 370/411/447) uses `http://localhost:8080` (Caddy's published port), not `:8008`, for the same
 reason. This applies to ANY future component that logs in with a password.
 
-**Gotcha — `translate-bot`/`claude-notify-bot`/`stickers`' `config.json` has NO skip-if-exists guard
+**Gotcha — `claude-notify-bot`/`stickers`' `config.json` has NO skip-if-exists guard
 in `render-configs.sh`, unlike the bridge configs.** It's unconditionally re-rendered from
 `config.json.tmpl` + `.env` on every run. If you ever hand-patch the *live* `config.json` for one of
 these (e.g. to migrate to token-based auth) without ALSO pushing the matching updated `.tmpl` to the

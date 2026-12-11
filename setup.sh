@@ -392,22 +392,6 @@ DPPY
         -k "$SYNAPSE_REGISTRATION_SHARED_SECRET" http://localhost:8008 2>/dev/null || true
     fi
 
-    # ── 14. Register translate-bot user + build image (if enabled) ───────────
-    if [[ "${ENABLE_TRANSLATE_BOT:-false}" == "true" ]]; then
-      if [[ "${MAS_ENABLED:-false}" == "true" ]]; then
-        mas_register_and_token "$TRANSLATE_BOT_USER_LOCALPART" "$TRANSLATE_BOT_PASSWORD" \
-          TRANSLATEBOT01 TRANSLATE_BOT_ACCESS_TOKEN
-        mas_register_and_token "$SYNAPSE_ADMIN_USER" "$SYNAPSE_ADMIN_PASSWORD" \
-          TRANSLATEBOTADMIN01 TRANSLATE_BOT_ADMIN_TOKEN --admin
-      else
-        docker compose exec -T synapse register_new_matrix_user \
-          -u "$TRANSLATE_BOT_USER_LOCALPART" -p "$TRANSLATE_BOT_PASSWORD" --no-admin \
-          -k "$SYNAPSE_REGISTRATION_SHARED_SECRET" http://localhost:8008 2>/dev/null || true
-      fi
-      log "Building translate-bot image (this may take a while)..."
-      docker compose build matrix-translate-bot
-    fi
-
     # ── 14b. Register claude-notify-bot user + build image (if enabled) ─────────
     if [[ "${ENABLE_CLAUDE_NOTIFY:-false}" == "true" ]]; then
       if [[ "${MAS_ENABLED:-false}" == "true" ]]; then

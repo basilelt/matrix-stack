@@ -351,46 +351,6 @@ services:
       start_period: 60s
     restart: unless-stopped
 
-  libretranslate:
-    image: libretranslate/libretranslate:v1.10.0
-    <<: *wud-semver
-    profiles:
-      - translate
-    environment:
-      LT_DISABLE_WEB_UI: "false"
-      LT_LOAD_ONLY: "${LT_LANGUAGES:-en,fr,es,de,pt,it,ar,zh,ja}"
-      LT_UPDATE_MODELS: "false"
-    volumes:
-      - ./libretranslate/data:/home/libretranslate/.local
-    healthcheck:
-      test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://localhost:5000/languages')\" 2>/dev/null || exit 1"]
-      interval: 30s
-      timeout: 10s
-      retries: 20
-      start_period: 180s
-    restart: unless-stopped
-
-  matrix-translate-bot:
-    build:
-      context: ./translate-bot
-      dockerfile: Dockerfile
-    image: matrix-translate-bot:local
-    <<: *wud-off
-    profiles:
-      - translate
-    depends_on:
-      synapse:
-        condition: service_started
-      libretranslate:
-        condition: service_healthy
-    volumes:
-      - ./translate-bot/config.json:/app/config.json:ro
-      - ./translate-bot/data/store:/app/store
-      - ./translate-bot/data/models:/app/models
-    environment:
-      TZ: ${TZ}
-    restart: unless-stopped
-
   claude-notify-bot:
     build:
       context: ./claude-notify-bot
