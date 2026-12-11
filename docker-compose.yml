@@ -372,8 +372,8 @@ services:
     restart: unless-stopped
 
   sygnal:
-    image: matrixdotorg/sygnal:v0.17.0
-    <<: *wud-semver
+    image: sygnal-patched:v0.17.0
+    <<: *wud-off
     profiles:
       - sygnal
     environment:

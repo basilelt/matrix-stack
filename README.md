@@ -272,6 +272,18 @@ plus `bridges/discord/patches/*.patch` (WUD off for it):
   notifies once and retries only on a newer tag (`--force` to retry now). After a successful update,
   reconcile the new compose tag into this repo.
 
+## Sygnal: locally patched build
+
+`sygnal` runs as `sygnal-patched:<tag>` (WUD off for it), built on LXC 114 from
+`matrixdotorg/sygnal:<tag>` plus `sygnal/patched/Dockerfile`. Upstream drops badge-only pushes whose
+unread count is 0 ("Discarding notification since it contains no data"), so phones were never told a
+chat was read on another device and kept stale notifications. The patch forwards a zero count like any
+other value. `scripts/sygnal-patched-update.sh` (timer `sygnal-patched-update.timer`, daily ~06:50 UTC,
+installed by `install-sygnal-patched-update.sh`) takes the newest `vX.Y.Z` tag from Docker Hub (GitHub
+releases stopped at v0.15.1), refuses downgrades, rebuilds, switches the compose tag, waits for healthy
+(rolls back otherwise) and reports on infra-notify. The build fails loudly if the patched lines change
+upstream.
+
 ## Telegram bridge note
 
 `TELEGRAM_API_ID` and `TELEGRAM_API_HASH` in `.env` must be set before enabling the Telegram bridge. Get them from [my.telegram.org/apps](https://my.telegram.org/apps) — register a "personal use" app.
