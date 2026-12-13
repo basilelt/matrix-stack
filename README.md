@@ -284,6 +284,19 @@ releases stopped at v0.15.1), refuses downgrades, rebuilds, switches the compose
 (rolls back otherwise) and reports on infra-notify. The build fails loudly if the patched lines change
 upstream.
 
+## X (Twitter) bridge: patched build from upstream main
+
+`mautrix-twitter` runs as `mautrix-twitter-patched:<12-char main sha>` (WUD off for it), built on LXC 114
+from the head of upstream `main` plus `bridges/twitter/patches/*.patch`. Main rather than a release
+because sending Matrix stickers to X and many X Chat fixes landed after v0.2609.0 with no new release.
+The patch fills the empty `body` of shared posts and cards, which the bridge sends with only
+`com.beeper.linkpreviews` and which non-Beeper clients show as "Unknown message format".
+`scripts/twitter-patched-update.sh` (timer `twitter-patched-update.timer`, daily ~07:20 UTC, installed by
+`install-twitter-patched-update.sh`) rebuilds when main moves, dumps `synapse_twitter` to
+`/root/backups/synapse_twitter-pre-<sha>.dump` (kept 14 days), switches the compose tag, waits for healthy
+(rolls back otherwise) and reports on infra-notify. Main may migrate the database: going back to an older
+build can need that dump restored.
+
 ## Telegram bridge note
 
 `TELEGRAM_API_ID` and `TELEGRAM_API_HASH` in `.env` must be set before enabling the Telegram bridge. Get them from [my.telegram.org/apps](https://my.telegram.org/apps) — register a "personal use" app.

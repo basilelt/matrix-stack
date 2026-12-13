@@ -250,7 +250,7 @@ services:
 
   mautrix-twitter:
     image: dock.mau.dev/mautrix/twitter:v0.2609.0
-    <<: *wud-calver
+    <<: *wud-off
     profiles:
       - twitter
     depends_on:

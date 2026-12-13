@@ -1,0 +1,42 @@
+diff --git a/pkg/connector/msgconv.go b/pkg/connector/msgconv.go
+index 24e18f5..d51c2ae 100644
+--- a/pkg/connector/msgconv.go
++++ b/pkg/connector/msgconv.go
+@@ -329,6 +329,10 @@ func (tc *TwitterClient) convertToMatrix(ctx context.Context, portal *bridgev2.P
+ 		}
+ 	}
+ 
++	if len(textPart.Content.Body) == 0 {
++		textPart.Content.Body = linkPreviewFallbackBody(textPart.Content.BeeperLinkPreviews)
++	}
++
+ 	if len(textPart.Content.Body) > 0 || len(textPart.Content.BeeperLinkPreviews) > 0 {
+ 		captionPart := firstMediaPart
+ 		if captionPart < 0 && len(parts) > 0 {
+@@ -1096,3 +1100,26 @@ func (tc *TwitterClient) attachmentTweetToMatrix(ctx context.Context, portal *br
+ 		MatchedURL:  matchedURL,
+ 	}
+ }
++
++// Clients without Beeper link preview support render an empty body as an unknown message.
++func linkPreviewFallbackBody(previews []*event.BeeperLinkPreview) string {
++	for _, preview := range previews {
++		if preview == nil {
++			continue
++		}
++		url := preview.CanonicalURL
++		if url == "" {
++			url = preview.MatchedURL
++		}
++		lines := make([]string, 0, 3)
++		for _, line := range []string{preview.Title, preview.Description, url} {
++			if line = strings.TrimSpace(line); line != "" {
++				lines = append(lines, line)
++			}
++		}
++		if len(lines) > 0 {
++			return strings.Join(lines, "\n")
++		}
++	}
++	return ""
++}
