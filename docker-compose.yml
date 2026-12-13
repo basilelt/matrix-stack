@@ -249,7 +249,7 @@ services:
     restart: unless-stopped
 
   mautrix-twitter:
-    image: dock.mau.dev/mautrix/twitter:v0.2609.0
+    image: mautrix-twitter-patched:b8c0da7be1c9
     <<: *wud-off
     profiles:
       - twitter
