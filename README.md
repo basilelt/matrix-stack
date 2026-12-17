@@ -145,6 +145,12 @@ is inherent, not a misconfiguration. Auto-refresh from the server is intentional
 a Playwright headless sidecar was built and removed because Facebook blocks headless logins from
 datacenter IPs, and Discord ToS invalidates user tokens. Re-auth always comes from your real browser.
 
+### Crash loop `FTL Backfill queue is enabled in the config, but the homeserver doesn't support it`
+
+Since bridgev2 v0.2612.0 this check is fatal. The backward backfill queue only works on Beeper, so
+`backfill.queue.enabled` must be `false` in every bridge's live `config.yaml` (signal, whatsapp and
+telegram had it `true`; fixed 2026-12-17). Forward/catch-up backfill is unaffected.
+
 ### Discord — `4004 Authentication failed` / silent no messages
 
 Symptom: `close 4004: Authentication failed` / `Got logged out from Discord due to invalid token`
