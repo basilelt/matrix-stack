@@ -50,6 +50,8 @@ bridge:
   double_puppet_allow_discovery: false
   login_shared_secret_map: {}
   command_prefix: "!gm"
+  # Phone sleep causes gm-phone-not-responding blips that self-heal in <7 min; hide them.
+  transient_state_debounce: 10m
 
   permissions:
     "${MATRIX_DOMAIN}": user
