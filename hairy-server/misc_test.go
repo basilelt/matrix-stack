@@ -38,6 +38,10 @@ func TestParseLanguages(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(b, []string{"de", "es"}) {
 		t.Fatal(b, err)
 	}
+	c, err := parseLanguages([]byte(`{"languages":["en","zh-Hans"]}`))
+	if err != nil || !reflect.DeepEqual(c, []string{"en", "zh-Hans"}) {
+		t.Fatal(c, err)
+	}
 	if _, err := parseLanguages([]byte(`{"x":1}`)); err == nil {
 		t.Fatal("want error")
 	}

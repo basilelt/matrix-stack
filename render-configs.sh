@@ -480,6 +480,34 @@ PY
 fi
 
 ###############################################################################
+# 8a. Render hairy-server/config.json from template
+###############################################################################
+
+log "Rendering hairy-server/config.json..."
+HAIRY_SERVER_TMPL="${SCRIPT_DIR}/hairy-server/config.json.tmpl"
+HAIRY_SERVER_OUT="${SCRIPT_DIR}/hairy-server/config.json"
+
+if [[ "${ENABLE_HAIRY_SERVER:-false}" != "true" ]]; then
+  log "  hairy-server disabled (ENABLE_HAIRY_SERVER != true) — skipping."
+elif [[ ! -f "${HAIRY_SERVER_TMPL}" ]]; then
+  warn "hairy-server/config.json.tmpl not found — skipping."
+else
+  TMPL_PATH="${HAIRY_SERVER_TMPL}" OUT_PATH="${HAIRY_SERVER_OUT}" \
+  python3 - <<'PY'
+import os, string
+
+with open(os.environ["TMPL_PATH"], "r") as f:
+    template = string.Template(f.read())
+
+with open(os.environ["OUT_PATH"], "w") as f:
+    f.write(template.safe_substitute(os.environ))
+os.chmod(os.environ["OUT_PATH"], 0o600)
+print(f"  Written: {os.environ['OUT_PATH']}")
+PY
+  ok "hairy-server/config.json rendered."
+fi
+
+###############################################################################
 # 8b. Render sygnal/sygnal.yaml (+ FCM service account) for the HairyChat push gateway
 ###############################################################################
 
@@ -558,6 +586,10 @@ done
 
 if [[ "${ENABLE_CLAUDE_NOTIFY:-false}" == "true" ]]; then
   PROFILES+=("claude-notify")
+fi
+
+if [[ "${ENABLE_HAIRY_SERVER:-false}" == "true" ]]; then
+  PROFILES+=("hairy-server")
 fi
 
 if [[ "${ENABLE_SYGNAL:-false}" == "true" ]]; then

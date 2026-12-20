@@ -7,3 +7,6 @@
 
 sygnal/sygnal.yaml
 sygnal/service-account.json
+
+hairy-server/config.json
+hairy-server/recovery.key

@@ -256,10 +256,18 @@ func (s *Server) transcribe(j *job) (string, string, error) {
 		if err != nil {
 			return "", "", err
 		}
+		t := strings.TrimSpace(text)
 		if lang == "" {
 			lang = l
 		}
-		if t := strings.TrimSpace(text); t != "" {
+		if lang == "" && t != "" {
+			dctx, cancel := context.WithTimeout(j.ctx, 20*time.Second)
+			if d, err := s.tr.Detect(dctx, t); err == nil {
+				lang = d
+			}
+			cancel()
+		}
+		if t != "" {
 			parts = append(parts, t)
 		}
 	}

@@ -45,6 +45,12 @@ func (t *Translator) Languages(ctx context.Context) ([]string, error) {
 }
 
 func parseLanguages(raw []byte) ([]string, error) {
+	var wrapped struct {
+		Languages []string `json:"languages"`
+	}
+	if json.Unmarshal(raw, &wrapped) == nil && len(wrapped.Languages) > 0 {
+		return wrapped.Languages, nil
+	}
 	var objs []struct {
 		Code string `json:"code"`
 	}
@@ -118,4 +124,15 @@ func stripReplyText(s string) string {
 		return s
 	}
 	return strings.Join(lines[i+1:], "\n")
+}
+
+// Detect guesses the language of a text through the translation API, for
+// Whisper servers that do not report the language they detected.
+func (t *Translator) Detect(ctx context.Context, text string) (string, error) {
+	_, src, err := t.Translate(ctx, text, "en", "text")
+	if err != nil {
+		return "", err
+	}
+	base, _, _ := strings.Cut(src, "-")
+	return base, nil
 }

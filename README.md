@@ -515,6 +515,43 @@ curl -s -X POST https://notify.example.com/notify \
   -d '{"message": "Deploy finished"}'
 ```
 
+## hairy-server (HairyChat transcription and translation device)
+
+`hairy-server/` is a headless Matrix device (Go, mautrix-go, E2EE, SQLite stores) that logs in as
+`MATRIX_USER` itself. It transcribes every new voice message (`m.audio`, any joined room) with a
+remote Whisper server (Wyoming protocol, `large-v3-turbo`) and translates messages on request
+(`POST /translate`, LibreTranslate-style API), talking to HairyChat clients through the encrypted
+sync room defined in HairyChat's `docs/transcript-sync.md`. Compose service `hairy-server`,
+profile `hairy-server`.
+
+Setup:
+
+1. Issue a compatibility token for a fixed device id (MAS has password login disabled):
+   `mas-cli manage issue-compatibility-token <MATRIX_USER> HAIRYSERVER`.
+2. `.env`: `ENABLE_HAIRY_SERVER=true`, `HAIRY_SERVER_ACCESS_TOKEN`, `HAIRY_SERVER_DEVICE_ID`
+   (same id as in step 1), optionally `HAIRY_SERVER_WYOMING_ADDR` (default `192.168.1.27:10300`)
+   and `HAIRY_SERVER_TRANSLATE_URL` (default `http://192.168.1.27:10400`).
+3. Put the account's **recovery key** (the Element/HairyChat "security key", one line) in
+   `hairy-server/recovery.key`. It is used on every start to cross-sign this device from SSSS, so
+   other clients share Megolm keys with it, and to load the key backup (old messages). Without it
+   the service still runs but logs a warning and stays unverified: other devices will not send it
+   room keys and it only sees messages sent after it joined.
+4. `./render-configs.sh && docker compose up -d --build hairy-server`.
+
+`config.json` has the same fields as the environment overrides `HAIRY_HOMESERVER`, `HAIRY_USER_ID`,
+`HAIRY_ACCESS_TOKEN`, `HAIRY_DEVICE_ID`, `HAIRY_RECOVERY_KEY_FILE`, `HAIRY_WYOMING_ADDR`,
+`HAIRY_TRANSLATE_URL`, `HAIRY_DATA_DIR`, `HAIRY_MODEL`, `HAIRY_LOG_LEVEL`. The crypto store and sync
+token live in the `hairy-server-data` volume (`/app/data`). **Do not wipe the volume while keeping the
+device id**: the device's keys are already on the server and it will refuse to start (`olm account is not
+marked as shared`). Issue a new token with a new device id (and delete the old device) instead.
+
+Like `claude-notify-bot`, `hairy-server/config.json` is re-rendered on every `render-configs.sh`
+run; push the `.tmpl` together with any live edit. It talks to Caddy (`http://caddy:8080`), not to Synapse.
+
+Tests: `hairy-server/e2e/run.sh` builds the test image, starts a throwaway Synapse from the HairyChat
+repo (`HAIRYCHAT_DIR`, default `~/Documents/Github/perso/hairychat`), runs unit and end-to-end tests
+against stub Wyoming and translation servers, and removes its containers.
+
 ## Push gateway (Sygnal)
 
 `sygnal` (profile `sygnal`, `matrixdotorg/sygnal`, host port 8097 → 5000) delivers HairyChat push

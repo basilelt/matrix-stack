@@ -371,6 +371,25 @@ services:
       TZ: ${TZ}
     restart: unless-stopped
 
+  hairy-server:
+    build:
+      context: ./hairy-server
+      dockerfile: Dockerfile
+    image: hairy-server:local
+    <<: *wud-off
+    profiles:
+      - hairy-server
+    depends_on:
+      synapse:
+        condition: service_started
+    volumes:
+      - ./hairy-server/config.json:/app/config.json:ro
+      - ./hairy-server/recovery.key:/app/recovery.key:ro
+      - hairy-server-data:/app/data
+    environment:
+      TZ: ${TZ}
+    restart: unless-stopped
+
   sygnal:
     image: sygnal-patched:v0.17.0
     <<: *wud-off
@@ -466,3 +485,6 @@ services:
       - WUD_REGISTRY_GITLAB_MAUDEV_URL=https://dock.mau.dev
       - WUD_REGISTRY_GITLAB_MAUDEV_AUTHURL=https://mau.dev
       - WUD_REGISTRY_GITLAB_MAUDEV_TOKEN=${MAUDEV_TOKEN}
+
+volumes:
+  hairy-server-data:
