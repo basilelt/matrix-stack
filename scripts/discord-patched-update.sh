@@ -72,4 +72,4 @@ fi
 rm -f "$STATE"/failed-*
 docker image prune -f --filter "label!=keep" >/dev/null 2>&1 || true
 echo "switched to $IMAGE:$tag"
-notify "✅ mautrix-discord updated to $tag with the gif patch ($url). Was: $current. Reconcile the compose tag into the repo."
+notify "✅ mautrix-discord updated to $tag with local patches ($url). Was: $current. Reconcile the compose tag into the repo."
