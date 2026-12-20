@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"time"
 
 	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/event"
@@ -38,6 +39,8 @@ func downloadAudio(ctx context.Context, cli *mautrix.Client, c *event.MessageEve
 
 // decodePCM converts any audio to 16 kHz mono s16le. A temp file is used since
 // some containers cannot be demuxed from a pipe.
+const decodeTimeout = 2 * time.Minute
+
 func decodePCM(ctx context.Context, dir string, data []byte) ([]byte, error) {
 	f, err := os.CreateTemp(dir, "audio-*")
 	if err != nil {
@@ -50,6 +53,8 @@ func decodePCM(ctx context.Context, dir string, data []byte) ([]byte, error) {
 	}
 	f.Close()
 	limit := int(maxAudio.Seconds()) + 10
+	ctx, cancel := context.WithTimeout(ctx, decodeTimeout)
+	defer cancel()
 	cmd := exec.CommandContext(ctx, "ffmpeg", "-v", "error", "-nostdin", "-i", f.Name(), "-vn",
 		"-t", fmt.Sprint(limit), "-f", "s16le", "-ac", "1", "-ar", "16000", "pipe:1")
 	var out, stderr bytes.Buffer
