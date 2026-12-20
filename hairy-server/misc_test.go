@@ -5,10 +5,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
 	"reflect"
+	"sync/atomic"
 	"testing"
 
 	"maunium.net/go/mautrix/event"
@@ -88,6 +90,7 @@ type wyStub struct {
 	ln    net.Listener
 	langs chan string
 	sizes chan int
+	n     atomic.Int32
 }
 
 func newWyStub(t *testing.T) *wyStub {
@@ -126,7 +129,7 @@ func (s *wyStub) serve(c net.Conn) {
 		case "audio-stop":
 			s.langs <- lang
 			s.sizes <- total
-			writeWyoming(c, "transcript", map[string]any{"text": "chunk text", "language": "fr"}, nil)
+			writeWyoming(c, "transcript", map[string]any{"text": fmt.Sprintf("part %d", s.n.Add(1)), "language": "fr"}, nil)
 			return
 		}
 	}
@@ -136,7 +139,7 @@ func TestWyomingRoundTrip(t *testing.T) {
 	st := newWyStub(t)
 	w := &Wyoming{Addr: st.ln.Addr().String()}
 	text, lang, err := w.Transcribe(context.Background(), make([]byte, 70000), "")
-	if err != nil || text != "chunk text" || lang != "fr" {
+	if err != nil || text != "part 1" || lang != "fr" {
 		t.Fatal(text, lang, err)
 	}
 	if <-st.langs != "" || <-st.sizes != 70000 {
