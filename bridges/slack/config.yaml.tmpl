@@ -36,6 +36,7 @@ appservice:
   hs_token: ""
 
 bridge:
+  transient_state_debounce: 10m
   username_template: "slack_{{.}}"
   displayname_template: "{{.Name}} (Slack)"
   personal_filtering_spaces: true

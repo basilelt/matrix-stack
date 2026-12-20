@@ -36,6 +36,7 @@ appservice:
   hs_token: ""
 
 bridge:
+  transient_state_debounce: 10m
   # {{.User}} gives the phone-number part of the JID (strips @s.whatsapp.net suffix)
   # so the resulting Matrix localpart stays valid (no @ or . characters)
   username_template: "whatsapp_{{.User}}"

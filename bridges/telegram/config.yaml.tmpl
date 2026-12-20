@@ -42,6 +42,7 @@ telegram:
   bot_token: ""
 
 bridge:
+  transient_state_debounce: 10m
   # mautrix-telegram (Python) uses Python str.format; {tgid} is the Telegram user ID integer
   username_template: "telegram_{tgid}"
   displayname_template: "{displayname} (Telegram)"

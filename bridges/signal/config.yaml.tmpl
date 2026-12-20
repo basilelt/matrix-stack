@@ -36,6 +36,7 @@ appservice:
   hs_token: ""
 
 bridge:
+  transient_state_debounce: 10m
   # mautrix-signal (Go) uses Go text/template; {{.UUID}} is the Signal user UUID
   username_template: "signal_{{.UUID}}"
   displayname_template: "{{.Name}} (Signal)"
