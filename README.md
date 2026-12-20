@@ -538,6 +538,9 @@ Setup:
    room keys and it only sees messages sent after it joined.
 4. `./render-configs.sh && docker compose up -d --build hairy-server`.
 
+The Proxmox firewall must let this LXC reach the voice-ai LXC on 10300 and 10400 (both directions are in
+`infra/proxmox/firewall/gen.py` of the parent repo). Its first sync of a busy account takes a minute or two.
+
 `config.json` has the same fields as the environment overrides `HAIRY_HOMESERVER`, `HAIRY_USER_ID`,
 `HAIRY_ACCESS_TOKEN`, `HAIRY_DEVICE_ID`, `HAIRY_RECOVERY_KEY_FILE`, `HAIRY_WYOMING_ADDR`,
 `HAIRY_TRANSLATE_URL`, `HAIRY_DATA_DIR`, `HAIRY_MODEL`, `HAIRY_LOG_LEVEL`. The crypto store and sync
