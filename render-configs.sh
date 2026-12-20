@@ -288,6 +288,7 @@ cfg = {
         "only_for_direct_messages": False,
         "only_from_local_users": True,
     },
+    "retention": {"enabled": True},
 }
 
 mas_enabled = env.get("MAS_ENABLED", "false").strip().lower() == "true"
