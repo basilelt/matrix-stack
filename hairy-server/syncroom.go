@@ -172,6 +172,10 @@ func (s *Server) applyTranscript(evt *event.Event) {
 	if at == 0 {
 		at = evt.Timestamp
 	}
+	if c.Error != "" {
+		s.claims.Apply(c.EventID, c.DeviceID, time.UnixMilli(evt.Timestamp), 0)
+		return
+	}
 	if !c.Deleted && c.Text == "" && rawContent(evt)["text"] == nil {
 		return
 	}

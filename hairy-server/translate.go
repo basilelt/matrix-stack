@@ -83,7 +83,7 @@ func (t *Translator) Translate(ctx context.Context, text, target, format string)
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := t.HTTP.Do(req)
 	if err != nil {
-		return "", "", err
+		return "", "", temporaryErr(err)
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
@@ -96,7 +96,11 @@ func (t *Translator) Translate(ctx context.Context, text, target, format string)
 		}
 	}
 	if resp.StatusCode != 200 {
-		return "", "", fmt.Errorf("translate: status %d", resp.StatusCode)
+		err := fmt.Errorf("translate: status %d", resp.StatusCode)
+		if temporaryStatus(resp.StatusCode) {
+			return "", "", temporaryErr(err)
+		}
+		return "", "", err
 	}
 	var out struct {
 		Translations []string `json:"translations"`

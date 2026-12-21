@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -16,23 +17,23 @@ func downloadAudio(ctx context.Context, cli *mautrix.Client, c *event.MessageEve
 	if c.File != nil {
 		uri, err := c.File.URL.Parse()
 		if err != nil {
-			return nil, err
+			return nil, permanentErr("failed", err)
 		}
 		data, err := cli.DownloadBytes(ctx, uri)
 		if err != nil {
 			return nil, err
 		}
 		if err := c.File.PrepareForDecryption(); err != nil {
-			return nil, err
+			return nil, permanentErr("failed", err)
 		}
 		if err := c.File.DecryptInPlace(data); err != nil {
-			return nil, fmt.Errorf("decrypt attachment: %w", err)
+			return nil, permanentErr("failed", fmt.Errorf("decrypt attachment: %w", err))
 		}
 		return data, nil
 	}
 	uri, err := c.URL.Parse()
 	if err != nil {
-		return nil, err
+		return nil, permanentErr("failed", err)
 	}
 	return cli.DownloadBytes(ctx, uri)
 }
@@ -41,15 +42,17 @@ func downloadAudio(ctx context.Context, cli *mautrix.Client, c *event.MessageEve
 // some containers cannot be demuxed from a pipe.
 const decodeTimeout = 2 * time.Minute
 
+var errTooLong = errors.New("audio too long")
+
 func decodePCM(ctx context.Context, dir string, data []byte) ([]byte, error) {
 	f, err := os.CreateTemp(dir, "audio-*")
 	if err != nil {
-		return nil, err
+		return nil, temporaryErr(err)
 	}
 	defer os.Remove(f.Name())
 	if _, err := f.Write(data); err != nil {
 		f.Close()
-		return nil, err
+		return nil, temporaryErr(err)
 	}
 	f.Close()
 	limit := int(maxAudio.Seconds()) + 10
@@ -60,10 +63,10 @@ func decodePCM(ctx context.Context, dir string, data []byte) ([]byte, error) {
 	var out, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &stderr
 	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("ffmpeg: %w: %s", err, stderr.String())
+		return nil, permanentErr("unreadable_audio", fmt.Errorf("ffmpeg: %w: %s", err, stderr.String()))
 	}
 	if out.Len() > int(maxAudio.Seconds())*sampleRate*2 {
-		return nil, fmt.Errorf("audio longer than %s", maxAudio)
+		return nil, permanentErr("too_long", fmt.Errorf("%w: longer than %s", errTooLong, maxAudio))
 	}
 	return out.Bytes(), nil
 }

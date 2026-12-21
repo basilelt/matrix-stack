@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -111,12 +112,38 @@ func opusFromPCM(t *testing.T, pcm []byte) []byte {
 	return out.Bytes()
 }
 
-func translateStub(t *testing.T) *httptest.Server {
+type translateCtl struct {
+	failNext   atomic.Int32
+	failAlways atomic.Bool
+	calls      atomic.Int32
+}
+
+func (c *translateCtl) shouldFail() bool {
+	if c.failAlways.Load() {
+		return true
+	}
+	for {
+		n := c.failNext.Load()
+		if n <= 0 {
+			return false
+		}
+		if c.failNext.CompareAndSwap(n, n-1) {
+			return true
+		}
+	}
+}
+
+func translateStub(t *testing.T, ctl *translateCtl) *httptest.Server {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/languages":
 			w.Write([]byte(`[{"code":"en","name":"English"},{"code":"fr","name":"French"}]`))
 		case "/translate":
+			ctl.calls.Add(1)
+			if ctl.shouldFail() {
+				w.WriteHeader(503)
+				return
+			}
 			var req struct {
 				Q      []string `json:"q"`
 				Target string   `json:"target"`
@@ -174,7 +201,8 @@ func TestE2E(t *testing.T) {
 	}
 
 	wy := newWyStub(t)
-	tr := translateStub(t)
+	trCtl := &translateCtl{}
+	tr := translateStub(t, trCtl)
 	cfg := Config{
 		Homeserver: hs, UserID: alice.String(), AccessToken: login.AccessToken, DeviceID: "HAIRYSRV",
 		RecoveryKeyFile: recoveryFile, WyomingAddr: wy.ln.Addr().String(), TranslateURL: tr.URL,
@@ -182,9 +210,11 @@ func TestE2E(t *testing.T) {
 	}
 	srvCtx, stopSrv := context.WithCancel(ctx)
 	srvDone := make(chan error, 1)
-	go func() {
-		srvDone <- NewServer(cfg, zerolog.New(zerolog.NewTestWriter(t)).With().Timestamp().Logger()).Run(srvCtx)
-	}()
+	server := NewServer(cfg, zerolog.New(zerolog.NewTestWriter(t)).With().Timestamp().Logger())
+	server.txDelays = []time.Duration{200 * time.Millisecond, 400 * time.Millisecond}
+	server.trDelays = []time.Duration{50 * time.Millisecond, 100 * time.Millisecond}
+	server.heartbeat = 500 * time.Millisecond
+	go func() { srvDone <- server.Run(srvCtx) }()
 	defer func() {
 		stopSrv()
 		select {
@@ -358,6 +388,93 @@ func TestE2E(t *testing.T) {
 	time.Sleep(3 * time.Second)
 	if n := wy.n.Load(); n != 3 {
 		t.Fatalf("a request for an already transcribed message was transcribed again (%d whisper calls)", n)
+	}
+
+	var hb1 map[string]any
+	phone.cli.GetAccountData(ctx, serverType, &hb1)
+	poll(t, 10*time.Second, "alive_at advances", func() bool {
+		var hb2 map[string]any
+		if phone.cli.GetAccountData(ctx, serverType, &hb2) != nil {
+			return false
+		}
+		return hb2["alive_at"].(float64) > hb1["alive_at"].(float64) && hb2["updated_at"] == hb1["updated_at"]
+	})
+
+	sendVoice := func(seconds float64) id.EventID {
+		audio := opusFromPCM(t, tone(seconds, 8000))
+		ef := attachment.NewEncryptedFile()
+		up, err := bobC.cli.UploadBytesWithName(ctx, ef.Encrypt(audio), "application/octet-stream", "voice.ogg")
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := bobC.cli.SendMessageEvent(ctx, room.RoomID, event.EventMessage, &event.MessageEventContent{
+			MsgType: event.MsgAudio, Body: "Voice message",
+			File: &event.EncryptedFileInfo{EncryptedFile: *ef, URL: up.ContentURI.CUString()},
+			Info: &event.FileInfo{MimeType: "audio/ogg", Size: len(audio), Duration: int(seconds * 1000)},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp.EventID
+	}
+
+	wy.failNext.Store(2)
+	retried := sendVoice(3)
+	tr2 := phone.waitEvent(t, 60*time.Second, isSync(transcriptType, retried.String()))
+	if rawContent(tr2)["text"] != "part 4" || rawContent(tr2)["error"] != nil {
+		t.Fatalf("transcript after two failed attempts: %v", rawContent(tr2))
+	}
+	if wy.failNext.Load() != 0 {
+		t.Fatal("whisper failures were not consumed")
+	}
+
+	wy.failAlways.Store(true)
+	doomed := sendVoice(3)
+	fail := phone.waitEvent(t, 60*time.Second, isSync(transcriptType, doomed.String()))
+	fc := rawContent(fail)
+	if fc["error"] != "failed" || fc["attempts"] != float64(3) || fc["text"] != nil ||
+		fc["device_id"] != "HAIRYSRV" || fc["room_id"] != room.RoomID.String() || fc["created_at"] == nil {
+		t.Fatalf("failure event %v", fc)
+	}
+	phone.waitEvent(t, 30*time.Second, func(e *event.Event) bool {
+		return isSync(claimType, doomed.String())(e) && fmt.Sprint(rawContent(e)["ttl_ms"]) == "0"
+	})
+
+	wy.failAlways.Store(false)
+	if _, err := phone.cli.SendMessageEvent(ctx, syncRoom, msgEventType(requestType), map[string]any{
+		"room_id": room.RoomID, "event_id": doomed, "device_id": "ALICEPHONE",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	again := phone.waitEvent(t, 60*time.Second, func(e *event.Event) bool {
+		return isSync(transcriptType, doomed.String())(e) && rawContent(e)["error"] == nil
+	})
+	if rawContent(again)["text"] != "part 5" {
+		t.Fatalf("transcript after a failure: %v", rawContent(again))
+	}
+
+	trCtl.failNext.Store(2)
+	r = ask("r8", map[string]any{"event_id": orig.EventID})
+	if r["text"] != "[fr/text] Hello world" || r["error"] != nil {
+		t.Fatalf("translation after two failed attempts %v", r)
+	}
+	trCtl.calls.Store(0)
+	trCtl.failAlways.Store(true)
+	r = ask("r9", map[string]any{"event_id": orig.EventID})
+	if r["error"] != "failed" || r["attempts"] != float64(3) || r["text"] != nil {
+		t.Fatalf("translation failure %v", r)
+	}
+	if trCtl.calls.Load() != 3 {
+		t.Fatalf("translate API called %d times", trCtl.calls.Load())
+	}
+	r = ask("r10", map[string]any{"event_id": orig.EventID, "target": "xx"})
+	if r["error"] != "unsupported_language" && r["error"] != "failed" {
+		t.Fatalf("%v", r)
+	}
+	trCtl.failAlways.Store(false)
+	r = ask("r11", map[string]any{"event_id": orig.EventID})
+	if r["text"] != "[fr/text] Hello world" {
+		t.Fatalf("translation after a failure %v", r)
 	}
 
 	if _, err := bobC.cli.RedactEvent(ctx, room.RoomID, voice.EventID); err != nil {

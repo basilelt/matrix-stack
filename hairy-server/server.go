@@ -62,16 +62,20 @@ type Server struct {
 	seenReq  map[id.EventID]bool
 	echoes   map[string]chan struct{}
 
-	txq chan *job
-	trq chan *trJob
-	wg  sync.WaitGroup
+	txDelays  []time.Duration
+	trDelays  []time.Duration
+	heartbeat time.Duration
+	txq       chan *job
+	trq       chan *trJob
+	wg        sync.WaitGroup
 
 	backupMu      sync.Mutex
 	backupKey     *backup.MegolmBackupKey
 	backupVersion id.KeyBackupVersion
 
-	advMu   sync.Mutex
-	lastAdv string
+	advMu     sync.Mutex
+	lastAdv   string
+	updatedAt int64
 }
 
 func NewServer(cfg Config, log zerolog.Logger) *Server {
@@ -84,6 +88,9 @@ func NewServer(cfg Config, log zerolog.Logger) *Server {
 		inflight:    map[id.EventID]*job{},
 		seenReq:     map[id.EventID]bool{},
 		echoes:      map[string]chan struct{}{},
+		txDelays:    defaultTranscribeDelays,
+		trDelays:    defaultTranslateDelays,
+		heartbeat:   time.Minute,
 		txq:         make(chan *job, 4096),
 		trq:         make(chan *trJob, 4096),
 	}

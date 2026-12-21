@@ -42,6 +42,7 @@ type transcriptContent struct {
 	Text      string `json:"text"`
 	Language  string `json:"language"`
 	Deleted   bool   `json:"deleted"`
+	Error     string `json:"error"`
 	CreatedAt int64  `json:"created_at"`
 }
 

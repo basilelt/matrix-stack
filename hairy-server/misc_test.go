@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -95,6 +97,24 @@ type wyStub struct {
 	langs chan string
 	sizes chan int
 	n     atomic.Int32
+
+	failNext   atomic.Int32
+	failAlways atomic.Bool
+}
+
+func (s *wyStub) shouldFail() bool {
+	if s.failAlways.Load() {
+		return true
+	}
+	for {
+		n := s.failNext.Load()
+		if n <= 0 {
+			return false
+		}
+		if s.failNext.CompareAndSwap(n, n-1) {
+			return true
+		}
+	}
 }
 
 func newWyStub(t *testing.T) *wyStub {
@@ -118,6 +138,9 @@ func newWyStub(t *testing.T) *wyStub {
 
 func (s *wyStub) serve(c net.Conn) {
 	defer c.Close()
+	if s.shouldFail() {
+		return
+	}
 	r := bufio.NewReader(c)
 	lang, total := "", 0
 	for {
@@ -159,4 +182,10 @@ func TestWyomingRoundTrip(t *testing.T) {
 	if err != nil || typ != "audio-chunk" || data["rate"].(float64) != 16000 || len(payload) != 3 {
 		t.Fatal(typ, data, payload, err)
 	}
+}
+
+func newStatusServer(status int) *httptest.Server {
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(status)
+	}))
 }

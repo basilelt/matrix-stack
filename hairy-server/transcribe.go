@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"path/filepath"
 	"strings"
 	"time"
@@ -20,7 +19,7 @@ func (s *Server) fetchEvent(ctx context.Context, room id.RoomID, eventID id.Even
 	evt.RoomID = room
 	dec, err := s.decryptEvent(ctx, evt)
 	if err != nil {
-		return nil, err
+		return nil, permanentErr("not_found", err)
 	}
 	_ = dec.Content.ParseRaw(dec.Type)
 	return dec, nil
@@ -41,6 +40,7 @@ func (s *Server) onTranscriptRequest(ctx context.Context, evt *event.Event) {
 	src, err := s.fetchEvent(ctx, id.RoomID(rc.RoomID), eid)
 	if err != nil {
 		s.log.Warn().Err(err).Str("event_id", rc.EventID).Msg("transcription request: cannot read the message")
+		s.sendTranscriptFailure(ctx, id.RoomID(rc.RoomID), eid, "not_found", 1)
 		return
 	}
 	c := src.Content.AsMessage()
@@ -216,9 +216,23 @@ func (s *Server) runTranscription(j *job) {
 		return
 	}
 	start := time.Now()
-	text, lang, err := s.transcribe(j)
+	var text, lang string
+	attempts, err := withRetries(j.ctx, s.txDelays, func(attempt int) error {
+		var err error
+		text, lang, err = s.transcribe(j)
+		if err != nil && j.ctx.Err() == nil {
+			log.Warn().Err(err).Int("attempt", attempt).Msg("transcription attempt failed")
+		}
+		return err
+	})
 	if err != nil {
-		log.Warn().Err(err).Msg("transcription failed")
+		if j.ctx.Err() != nil {
+			s.release(j.ctx, j.eventID)
+			return
+		}
+		code := asOpError(err).code
+		log.Warn().Err(err).Str("error", code).Int("attempts", attempts).Msg("transcription failed")
+		s.sendTranscriptFailure(s.root, j.roomID, j.eventID, code, attempts)
 		s.release(j.ctx, j.eventID)
 		return
 	}
@@ -239,10 +253,24 @@ func (s *Server) runTranscription(j *job) {
 	log.Info().Str("language", lang).Int("chars", len(text)).Dur("took", time.Since(start)).Msg("transcript published")
 }
 
+func (s *Server) sendTranscriptFailure(ctx context.Context, room id.RoomID, eid id.EventID, code string, attempts int) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	if _, err := s.sendSync(ctx, transcriptType, map[string]any{
+		"room_id": room, "event_id": eid, "device_id": s.cfg.DeviceID,
+		"error": code, "attempts": attempts, "created_at": time.Now().UnixMilli(),
+	}); err != nil {
+		s.log.Warn().Err(err).Str("event_id", eid.String()).Msg("cannot publish transcription failure")
+	}
+}
+
 func (s *Server) transcribe(j *job) (string, string, error) {
 	data, err := downloadAudio(j.ctx, s.cli, j.content)
 	if err != nil {
-		return "", "", fmt.Errorf("download: %w", err)
+		if errors.As(err, new(*opError)) {
+			return "", "", err
+		}
+		return "", "", classifyDownload(err)
 	}
 	pcm, err := decodePCM(j.ctx, filepath.Join(s.cfg.DataDir, "tmp"), data)
 	if err != nil {
@@ -254,7 +282,7 @@ func (s *Server) transcribe(j *job) (string, string, error) {
 		chunk := pcm[sp.start:sp.end]
 		text, l, err := s.wy.Transcribe(j.ctx, chunk, lang)
 		if err != nil {
-			return "", "", err
+			return "", "", temporaryErr(err)
 		}
 		t := strings.TrimSpace(text)
 		if lang == "" {

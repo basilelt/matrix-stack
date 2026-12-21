@@ -537,6 +537,13 @@ Setup:
    the service still runs but logs a warning and stays unverified: other devices will not send it
    room keys and it only sees messages sent after it joined.
 4. `./render-configs.sh && docker compose up -d --build hairy-server`.
+5. Once the log shows `device cross-signed with the recovery key` and `key backup loaded`, empty the key file
+   (`shred -n1 -z hairy-server/recovery.key && : > hairy-server/recovery.key`) and keep the key only in Infisical
+   (`MATRIX_RECOVERY_KEY`). The signature stays on the homeserver, so the device stays verified; the startup warning
+   `recovery key file is empty` is expected. Put the key back only to re-verify (new device id).
+
+The container is read-only, drops all capabilities, has `no-new-privileges`, 1 GB / 2 CPU / 128 pids limits, and
+each ffmpeg decode is killed after 2 minutes, because it decodes audio sent by anyone who messages the account.
 
 The Proxmox firewall must let this LXC reach the voice-ai LXC on 10300 and 10400 (both directions are in
 `infra/proxmox/firewall/gen.py` of the parent repo). Its first sync of a busy account takes a minute or two.

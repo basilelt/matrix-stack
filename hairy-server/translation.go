@@ -55,17 +55,33 @@ func (s *Server) runTranslation(ctx context.Context, j *trJob) {
 	log := s.log.With().Str("event_id", rc.EventID).Str("target", rc.Target).Logger()
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
-	res, code := s.translate(ctx, rc)
-	if code != "" {
-		log.Info().Str("error", code).Msg("translation failed")
+	var res map[string]any
+	attempts, err := withRetries(ctx, s.trDelays, func(attempt int) error {
+		var err error
+		res, err = s.translate(ctx, rc)
+		if err != nil && ctx.Err() == nil && asOpError(err).temporary {
+			log.Warn().Err(err).Int("attempt", attempt).Msg("translation attempt failed")
+		}
+		return err
+	})
+	code := ""
+	if err != nil {
+		if ctx.Err() != nil && s.root.Err() != nil {
+			return
+		}
+		code = asOpError(err).code
+		log.Info().Err(err).Str("error", code).Int("attempts", attempts).Msg("translation failed")
 		out["error"] = code
+		out["attempts"] = attempts
 	} else {
 		for k, v := range res {
 			out[k] = v
 		}
 	}
 	out["created_at"] = time.Now().UnixMilli()
-	if _, err := s.sendSync(ctx, translationType, out); err != nil {
+	sctx, scancel := context.WithTimeout(s.root, 30*time.Second)
+	defer scancel()
+	if _, err := s.sendSync(sctx, translationType, out); err != nil {
 		log.Warn().Err(err).Msg("cannot publish translation")
 		return
 	}
@@ -74,19 +90,22 @@ func (s *Server) runTranslation(ctx context.Context, j *trJob) {
 	}
 }
 
-func (s *Server) translate(ctx context.Context, rc requestContent) (map[string]any, string) {
+func (s *Server) translate(ctx context.Context, rc requestContent) (map[string]any, error) {
 	room, eid := id.RoomID(rc.RoomID), id.EventID(rc.EventID)
 	src, err := s.fetchEvent(ctx, room, eid)
 	if err != nil {
 		if errors.Is(err, mautrix.MNotFound) {
-			return nil, "not_found"
+			return nil, permanentErr("not_found", errNotFound)
 		}
 		s.log.Warn().Err(err).Str("event_id", rc.EventID).Msg("cannot read the message to translate")
-		return nil, "failed"
+		if errors.As(err, new(*opError)) {
+			return nil, err
+		}
+		return nil, permanentErr("failed", err)
 	}
 	var sc msgContent
 	if decodeContent(src, &sc) != nil {
-		return nil, "failed"
+		return nil, permanentErr("failed", errBadMessage)
 	}
 	body, format, formatted := sc.Body, sc.Format, sc.FormattedBody
 	isReply := sc.RelatesTo.InReplyTo != nil
@@ -98,14 +117,14 @@ func (s *Server) translate(ctx context.Context, rc requestContent) (map[string]a
 		edit, err := s.fetchEvent(ctx, room, id.EventID(rc.EditEventID))
 		if err != nil {
 			if errors.Is(err, mautrix.MNotFound) {
-				return nil, "not_found"
+				return nil, permanentErr("not_found", errNotFound)
 			}
-			return nil, "failed"
+			return nil, permanentErr("failed", errBadMessage)
 		}
 		var ec msgContent
 		if decodeContent(edit, &ec) != nil || ec.NewContent == nil ||
 			ec.RelatesTo.RelType != "m.replace" || ec.RelatesTo.EventID != rc.EventID || edit.Sender != src.Sender {
-			return nil, "not_found"
+			return nil, permanentErr("not_found", errNotFound)
 		}
 		body, format, formatted = ec.NewContent.Body, ec.NewContent.Format, ec.NewContent.FormattedBody
 		isReply = false
@@ -118,7 +137,7 @@ func (s *Server) translate(ctx context.Context, rc requestContent) (map[string]a
 		formatted = stripReplyHTML(formatted)
 	}
 	if body == "" && !hasHTML {
-		return nil, "failed"
+		return nil, permanentErr("failed", errBadMessage)
 	}
 	var text, html, source string
 	if body != "" {
@@ -147,13 +166,20 @@ func (s *Server) translate(ctx context.Context, rc requestContent) (map[string]a
 	if hasHTML {
 		res["html"] = html
 	}
-	return res, ""
+	return res, nil
 }
 
-func (s *Server) translateError(err error) string {
+var (
+	errNotFound   = errors.New("message not found")
+	errBadMessage = errors.New("message cannot be translated")
+)
+
+func (s *Server) translateError(err error) error {
 	if errors.Is(err, errUnsupportedLanguage) {
-		return "unsupported_language"
+		return permanentErr("unsupported_language", err)
 	}
-	s.log.Warn().Err(err).Msg("translation backend error")
-	return "failed"
+	if errors.As(err, new(*opError)) {
+		return err
+	}
+	return permanentErr("failed", err)
 }
