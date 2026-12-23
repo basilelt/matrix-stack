@@ -129,7 +129,7 @@ services:
     restart: unless-stopped
 
   mautrix-whatsapp:
-    image: dock.mau.dev/mautrix/whatsapp:v0.2611.0
+    image: dock.mau.dev/mautrix/whatsapp:v0.2612.0
     <<: *wud-calver
     profiles:
       - whatsapp
@@ -149,7 +149,7 @@ services:
     restart: unless-stopped
 
   mautrix-telegram:
-    image: dock.mau.dev/mautrix/telegram:v0.2611.0
+    image: dock.mau.dev/mautrix/telegram:v0.2612.0
     <<: *wud-calver
     profiles:
       - telegram
@@ -169,7 +169,7 @@ services:
     restart: unless-stopped
 
   mautrix-signal:
-    image: dock.mau.dev/mautrix/signal:v0.2611.0
+    image: dock.mau.dev/mautrix/signal:v0.2612.0
     <<: *wud-calver
     profiles:
       - signal
@@ -189,7 +189,7 @@ services:
     restart: unless-stopped
 
   mautrix-discord:
-    image: mautrix-discord-patched:v0.7.7
+    image: mautrix-discord-patched:v0.7.7-49b87fa
     <<: *wud-off
     profiles:
       - discord
@@ -209,7 +209,7 @@ services:
     restart: unless-stopped
 
   mautrix-slack:
-    image: dock.mau.dev/mautrix/slack:v0.2611.0
+    image: dock.mau.dev/mautrix/slack:v0.2612.0
     <<: *wud-calver
     profiles:
       - slack
@@ -229,7 +229,7 @@ services:
     restart: unless-stopped
 
   mautrix-gmessages:
-    image: dock.mau.dev/mautrix/gmessages:v0.2611.0
+    image: dock.mau.dev/mautrix/gmessages:v0.2612.0
     <<: *wud-calver
     profiles:
       - gmessages
@@ -249,7 +249,7 @@ services:
     restart: unless-stopped
 
   mautrix-twitter:
-    image: mautrix-twitter-patched:b8c0da7be1c9
+    image: mautrix-twitter-patched:2a3092326478
     <<: *wud-off
     profiles:
       - twitter
@@ -309,7 +309,7 @@ services:
     restart: unless-stopped
 
   mautrix-meta-fb:
-    image: dock.mau.dev/mautrix/meta:v0.2611.0
+    image: dock.mau.dev/mautrix/meta:v0.2612.0
     <<: *wud-calver
     profiles:
       - meta-fb
@@ -329,7 +329,7 @@ services:
     restart: unless-stopped
 
   mautrix-meta-ig:
-    image: dock.mau.dev/mautrix/meta:ig-v0.2611.0
+    image: dock.mau.dev/mautrix/meta:ig-v0.2612.0
     labels:
       wud.watch: "true"
       wud.tag.include: '^ig-v0\.\d{4}\.\d+$$'
