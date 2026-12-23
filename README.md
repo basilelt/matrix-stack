@@ -91,6 +91,13 @@ provisioning (`_stk_admin_token`, `_admin_token`, `_stk_token` — the three `/l
 lines 370/411/447) uses `http://localhost:8080` (Caddy's published port), not `:8008`, for the same
 reason. This applies to ANY future component that logs in with a password.
 
+**claude-notify-bot ↔ ops agent (2026-12-23).** With `OPS_AGENT_URL`/`OPS_AGENT_TOKEN` set, the bot
+forwards every posted `alert` (with its Matrix event id) to `${OPS_AGENT_URL}/alert`, owns a second
+encrypted room "Ops agent" (id in `data/store/agent_room_id`) where `{"event":"agent"}` messages
+go, forwards the owner's messages in that room to `/reply`, and accepts `POST /redact
+{"event_ids":[...],"reason":"..."}` (same bearer token as `/notify`) for the infra-notify DM only.
+See the proxmox-stack repo, `services/ops-agent/`.
+
 **Gotcha — `claude-notify-bot`/`stickers`' `config.json` has NO skip-if-exists guard
 in `render-configs.sh`, unlike the bridge configs.** It's unconditionally re-rendered from
 `config.json.tmpl` + `.env` on every run. If you ever hand-patch the *live* `config.json` for one of
