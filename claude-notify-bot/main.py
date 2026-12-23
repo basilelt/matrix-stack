@@ -8,12 +8,14 @@ import json
 import logging
 import os
 import secrets
+import time
 from pathlib import Path
 
 from aiohttp import web, ClientSession
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
-from nio import AsyncClient, AsyncClientConfig, RoomCreateResponse, RoomPreset
+from nio import (AsyncClient, AsyncClientConfig, MegolmEvent, RoomCreateResponse, RoomMessageText,
+                 RoomPreset, RoomSendResponse)
 
 LOG = logging.getLogger("claude-notify-bot")
 
@@ -51,6 +53,9 @@ def _render(data: dict) -> tuple[str, str]:
     if event == "alert":
         title = html.escape(data.get("title") or host)
         return f"🔔 {data.get('title') or host}\n{msg}", f"🔔 <b>{title}</b><br>{html.escape(msg)}"
+
+    if event == "agent":
+        return f"🤖 {msg}", "🤖 " + html.escape(msg).replace("\n", "<br>")
 
     if event == "stop":
         tp = "✅ Claude done" + (f": {session}" if session else "")
@@ -99,6 +104,10 @@ class NotifyBot:
         store = cfg["store_path"]
         Path(store).mkdir(parents=True, exist_ok=True)
         self._room_id_file = Path(store) / "dm_room_id"
+        self.agent_room_id: str | None = None
+        self._agent_room_file = Path(store) / "agent_room_id"
+        self._seen: set[str] = set()
+        self._started_ms = 0
 
         nio_cfg = AsyncClientConfig(store_sync_tokens=True, encryption_enabled=True)
         self.client = AsyncClient(
@@ -164,7 +173,90 @@ class NotifyBot:
         self._room_id_file.write_text(resp.room_id)
         LOG.info("Created DM room: %s", self.room_id)
 
+    async def _ensure_agent_room(self):
+        if not self.cfg.get("agent_forward_url"):
+            return
+        if self._agent_room_file.exists():
+            self.agent_room_id = self._agent_room_file.read_text().strip()
+            if self.agent_room_id not in self.client.rooms:
+                LOG.warning("Agent room %s not in joined rooms", self.agent_room_id)
+            return
+        resp = await self.client.room_create(
+            name=self.cfg.get("agent_room_name", "Ops agent"),
+            topic="Questions from the autonomous ops agent (LXC 136). Reply here to answer or to give it a task.",
+            invite=[self.cfg["owner_user"]],
+            preset=RoomPreset.trusted_private_chat,
+            initial_state=[{
+                "type": "m.room.encryption",
+                "content": {"algorithm": "m.megolm.v1.aes-sha2"},
+            }],
+        )
+        if not isinstance(resp, RoomCreateResponse):
+            raise RuntimeError(f"Agent room create failed: {resp}")
+        self.agent_room_id = resp.room_id
+        self._agent_room_file.write_text(resp.room_id)
+        LOG.info("Created agent room: %s", self.agent_room_id)
+
+    async def _forward(self, path: str, payload: dict):
+        url = self.cfg.get("agent_forward_url")
+        if not url:
+            return
+        try:
+            async with ClientSession() as http:
+                async with http.post(
+                    url.rstrip("/") + path, json=payload, timeout=10,
+                    headers={"Authorization": f"Bearer {self.cfg['agent_forward_token']}"},
+                ) as r:
+                    if r.status != 200:
+                        LOG.warning("Agent forward %s -> %d", path, r.status)
+        except Exception as e:
+            LOG.warning("Agent forward %s failed: %s", path, e)
+
+    async def _on_message(self, room, event):
+        if room.room_id != self.agent_room_id or event.sender != self.cfg["owner_user"]:
+            return
+        if event.event_id in self._seen or event.server_timestamp < self._started_ms:
+            return
+        self._seen.add(event.event_id)
+        if isinstance(event, MegolmEvent):
+            LOG.warning("Undecryptable message %s in agent room", event.event_id)
+            await self._send_room(self.agent_room_id, {"event": "agent", "message":
+                "I could not decrypt that message. Please send it again."})
+            return
+        await self._forward("/reply", {"event_id": event.event_id, "body": event.body,
+                                        "ts": event.server_timestamp})
+
+    async def _send_room(self, room_id: str, data: dict):
+        body, html = _render(data)
+        content = {
+            "msgtype": "m.text",
+            "body": body,
+            "format": "org.matrix.custom.html",
+            "formatted_body": html,
+        }
+        await self.client.sync(timeout=5_000)
+        return await self.client.room_send(
+            room_id, "m.room.message", content,
+            ignore_unverified_devices=True,
+        )
+
+    async def redact(self, event_ids: list[str], reason: str) -> dict:
+        done = {}
+        for eid in event_ids:
+            resp = await self.client.room_redact(self.room_id, eid, reason=reason or None)
+            done[eid] = getattr(resp, "event_id", None) is not None
+        LOG.info("Redacted %s", done)
+        return done
+
     async def send(self, data: dict):
+        if data.get("event") == "agent":
+            if not self.agent_room_id:
+                LOG.warning("No agent room, dropping agent message")
+                return
+            resp = await self._send_room(self.agent_room_id, data)
+            LOG.info("Sent agent event: %s", resp)
+            return
+
         if not self.room_id:
             LOG.warning("No DM room, dropping notification")
             return
@@ -183,6 +275,9 @@ class NotifyBot:
             ignore_unverified_devices=True,
         )
         LOG.info("Sent %s event: %s", data.get("event"), resp)
+        if data.get("event") == "alert" and isinstance(resp, RoomSendResponse):
+            await self._forward("/alert", {"event_id": resp.event_id, "title": data.get("title") or "",
+                                           "message": data.get("message") or ""})
 
     async def _setup_cross_signing(self):
         try:
@@ -297,6 +392,9 @@ class NotifyBot:
         await self._login()
         await self._ensure_dm_room()
         await self._setup_cross_signing()
+        await self._ensure_agent_room()
+        self._started_ms = int(time.time() * 1000)
+        self.client.add_event_callback(self._on_message, (RoomMessageText, MegolmEvent))
         asyncio.create_task(self.client.sync_forever(timeout=30_000, full_state=False))
         LOG.info("Bot ready — DM room %s", self.room_id)
 
@@ -314,7 +412,18 @@ def _make_app(bot: NotifyBot, token: str) -> web.Application:
         asyncio.create_task(bot.send(data))
         return web.json_response({"ok": True})
 
+    async def handle_redact(req: web.Request) -> web.Response:
+        if req.headers.get("Authorization") != f"Bearer {token}":
+            return web.json_response({"error": "unauthorized"}, status=401)
+        try:
+            data = await req.json()
+            ids = [str(i) for i in data["event_ids"]][:200]
+        except Exception:
+            return web.json_response({"error": "bad json"}, status=400)
+        return web.json_response({"redacted": await bot.redact(ids, data.get("reason", ""))})
+
     app.router.add_post("/notify", handle_notify)
+    app.router.add_post("/redact", handle_redact)
     return app
 
 
