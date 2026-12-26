@@ -37,18 +37,13 @@ def render_card(data: dict, public_url: str) -> tuple[str, str]:
     kind = "📺 Series" if is_tv else "🎬 Movie"
     title = data.get("subject") or "?"
     who = request.get("requestedBy_username") or "?"
-    overview = data.get("message") or ""
     link = f"{public_url.rstrip('/')}/{'tv' if is_tv else 'movie'}/{media.get('tmdbId', '')}"
     details = [f"{e['name']}: {e['value']}" for e in data.get("extra") or [] if e.get("value")]
 
     plain = [f"{kind}: {title}", f"👤 {who}", *details]
     rich = [f'{kind}: <b><a href="{html.escape(link)}">{html.escape(title)}</a></b>',
             f"👤 {html.escape(who)}", *map(html.escape, details)]
-    if overview:
-        plain.append(overview)
-        rich.append(f"<i>{html.escape(overview)}</i>")
-    hint = f"{APPROVE} accept   {DECLINE} refuse"
-    return "\n".join([*plain, hint]), "<br>".join([*rich, hint])
+    return "\n".join(plain), "<br>".join(rich)
 
 
 class SeerrRequests:

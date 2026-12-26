@@ -103,7 +103,7 @@ def test_card_has_encrypted_poster_and_seed_reactions(tmp_path, monkeypatch):
         assert card["msgtype"] == "m.image" and card["file"]["url"] == "mxc://x/poster" and "url" not in card
         assert t.client.uploads == [("image/jpeg", True, 4)]
         assert "A &lt;b&gt; Show" in card["formatted_body"] and "https://seer.example/tv/42" in card["formatted_body"]
-        assert "bob" in card["body"] and "1, 2" in card["body"]
+        assert card["body"] == "📺 Series: A <b> Show (2020)\n👤 bob\nRequested Seasons: 1, 2"
         assert [c["m.relates_to"]["key"] for k, c in t.client.sent[1:]] == ["✅", "❌"]
         assert json.loads((tmp_path / "seerr_cards.json").read_text()) == {"$e1": "7"}
     run(tmp_path, scenario)
