@@ -14,8 +14,10 @@ from pathlib import Path
 from aiohttp import web, ClientSession
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
-from nio import (AsyncClient, AsyncClientConfig, MegolmEvent, RoomCreateResponse, RoomMessageText,
-                 RoomPreset, RoomSendResponse)
+from nio import (AsyncClient, AsyncClientConfig, MegolmEvent, ReactionEvent, RoomCreateResponse,
+                 RoomMessageText, RoomPreset, RoomSendResponse)
+
+from seerr import SeerrRequests
 
 LOG = logging.getLogger("claude-notify-bot")
 
@@ -117,6 +119,7 @@ class NotifyBot:
             store_path=store,
             config=nio_cfg,
         )
+        self.seerr = SeerrRequests(self.client, cfg)
 
     async def _login(self):
         self.client.restore_login(
@@ -393,10 +396,15 @@ class NotifyBot:
         await self._ensure_dm_room()
         await self._setup_cross_signing()
         await self._ensure_agent_room()
+        if self.seerr.enabled:
+            await self.seerr.start()
+            self.client.add_event_callback(self.seerr.on_reaction, ReactionEvent)
         self._started_ms = int(time.time() * 1000)
         self.client.add_event_callback(self._on_message, (RoomMessageText, MegolmEvent))
         asyncio.create_task(self.client.sync_forever(timeout=30_000, full_state=False))
         LOG.info("Bot ready — DM room %s", self.room_id)
+        if self.seerr.enabled:
+            await self.seerr.reconcile()
 
 
 def _make_app(bot: NotifyBot, token: str) -> web.Application:
@@ -422,6 +430,19 @@ def _make_app(bot: NotifyBot, token: str) -> web.Application:
             return web.json_response({"error": "bad json"}, status=400)
         return web.json_response({"redacted": await bot.redact(ids, data.get("reason", ""))})
 
+    async def handle_seerr(req: web.Request) -> web.Response:
+        if not bot.seerr.enabled:
+            return web.json_response({"error": "seerr not configured"}, status=503)
+        if req.headers.get("Authorization") != f"Bearer {bot.seerr.webhook_token}":
+            return web.json_response({"error": "unauthorized"}, status=401)
+        try:
+            data = await req.json()
+        except Exception:
+            return web.json_response({"error": "bad json"}, status=400)
+        asyncio.create_task(bot.seerr.handle(data))
+        return web.json_response({"ok": True})
+
+    app.router.add_post("/seerr", handle_seerr)
     app.router.add_post("/notify", handle_notify)
     app.router.add_post("/redact", handle_redact)
     return app

@@ -14,6 +14,6 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install -r requirements.txt
 
-COPY main.py .
+COPY main.py seerr.py ./
 
 CMD ["python3", "main.py"]

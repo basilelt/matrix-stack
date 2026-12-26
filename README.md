@@ -522,6 +522,14 @@ curl -s -X POST https://notify.example.com/notify \
   -d '{"message": "Deploy finished"}'
 ```
 
+### Seerr requests
+
+With `SEERR_URL`, `SEERR_PUBLIC_URL`, `SEERR_API_KEY` and `SEERR_WEBHOOK_TOKEN` set, the bot creates the encrypted
+room "Seerr requests" and accepts Seerr's default webhook payload on `POST /seerr`. Each new request is
+posted with its poster; `MATRIX_USER` reacts ✅ to accept or ❌ to refuse. Reactions left while the bot was down are
+applied at startup. Tests, from `claude-notify-bot/`:
+`uv run --no-project --with matrix-nio --with aiohttp --with cryptography --with pytest pytest tests`.
+
 ## hairy-server (HairyChat transcription and translation device)
 
 `hairy-server/` is a headless Matrix device (Go, mautrix-go, E2EE, SQLite stores) that logs in as
